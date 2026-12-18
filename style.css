@@ -69,8 +69,8 @@ code {
 }
 
 .brand-badge {
-  background: linear-gradient(135deg, #00d2ff, #22e58a);
-  color: #06111c;
+  background: linear-gradient(135deg, #00d2ff, #2563eb);
+  color: #ffffff;
   font-weight: 700;
   padding: 5px 10px;
   border-radius: 8px;
@@ -121,7 +121,6 @@ code {
   color: var(--red);
 }
 
-/* 单柱收窄居中容器，告别杂乱双栏 */
 .page-wrap {
   max-width: 820px;
   margin: 0 auto;
@@ -137,6 +136,10 @@ code {
   border-radius: 12px;
   padding: 16px;
   min-width: 0;
+}
+
+.card-vault {
+  border-color: #21599c;
 }
 
 .card-safe {
@@ -177,6 +180,11 @@ code {
   color: var(--dim);
 }
 
+.tag-vault {
+  border-color: #38bdf8;
+  color: #7dd3fc;
+}
+
 .tag-safe {
   border-color: var(--green);
   color: var(--green);
@@ -192,10 +200,10 @@ code {
   color: #ff8a97;
 }
 
-/* 顶部单任务 5 Tab 导航 */
+/* 桌面端 3×2，手机端 2×3 对称单任务导航 */
 .tab-nav {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
 }
 
@@ -204,7 +212,7 @@ code {
   color: var(--dim);
   border: 1px solid var(--border);
   border-radius: 10px;
-  padding: 10px 6px;
+  padding: 10px 8px;
   font-size: 13px;
   font-weight: 700;
   cursor: pointer;
@@ -216,6 +224,12 @@ code {
   background: #102a43;
   border-color: var(--accent);
   color: #ffffff;
+}
+
+.tab-btn.tab-vault.active {
+  background: #0f274a;
+  border-color: #38bdf8;
+  color: #bae6fd;
 }
 
 .tab-btn.tab-safe.active {
@@ -273,6 +287,16 @@ code {
   word-break: break-all;
 }
 
+.vault-alert {
+  background: rgba(56, 189, 248, 0.08);
+  border: 1px solid #21599c;
+  color: #ccebff;
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  font-size: 13px;
+}
+
 .safe-alert {
   background: rgba(34, 229, 138, 0.08);
   border: 1px solid #1f6b4a;
@@ -327,6 +351,44 @@ code {
   font-size: 13px;
 }
 
+.divider {
+  height: 1px;
+  background: var(--border);
+  margin: 12px 0;
+}
+
+.vault-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.vault-item {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.vault-item-head {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-weight: 700;
+  color: #e6f2ff;
+}
+
+.vault-item-meta {
+  font-family: Consolas, "Microsoft YaHei", sans-serif;
+  font-size: 12px;
+  color: var(--dim);
+  word-break: break-all;
+}
+
 .meta-box {
   background: var(--card);
   border: 1px solid var(--border);
@@ -343,6 +405,11 @@ code {
 .meta-box.ok {
   border-color: var(--green);
   color: #b7fce0;
+}
+
+.meta-box.warn {
+  border-color: var(--orange);
+  color: #ffd8a8;
 }
 
 .meta-box.bad {
@@ -557,7 +624,7 @@ input[type="color"] {
 }
 
 /* ================================================================
-   手机端适配 (<= 820px)：大字、44px 大按钮、单手清晰导航
+   手机端适配 (<= 820px)：2x3 对称导航、44px 大按钮、无横向滚动
    ================================================================ */
 @media (max-width: 820px) {
   body {
@@ -578,7 +645,6 @@ input[type="color"] {
     gap: 12px;
   }
 
-  /* 手机端 5 Tab 改成 2 列整齐大按钮，第 5 个占满整行 */
   .tab-nav {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -587,10 +653,6 @@ input[type="color"] {
     min-height: 44px;
     font-size: 14px;
     padding: 8px 6px;
-  }
-
-  .tab-btn:last-child {
-    grid-column: 1 / -1;
   }
 
   .card {

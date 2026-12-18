@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Ninebot Debug BLE Pro · 九号蓝牙调试与分级刷写平台</title>
+  <title>Ninebot Blue Pro · 九号蓝牙调试与原厂备份平台</title>
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
@@ -11,10 +11,10 @@
   <header class="topbar">
     <div class="topbar-inner">
       <div class="brand">
-        <span class="brand-badge">Debug BLE Pro</span>
+        <span class="brand-badge">Blue Pro</span>
         <div>
-          <h1>Ninebot Debug BLE Pro</h1>
-          <p class="subtitle">BFG 电池计量 · 左 TFT 安全面板 · 右 DIS 有救砖区 · 未知隔离区</p>
+          <h1>Ninebot Blue Pro</h1>
+          <p class="subtitle">BFG 计量 · 原厂备份保险箱 · 左 TFT 安全面板 · 右 DIS 有救砖区</p>
         </div>
       </div>
       <div class="status-cluster">
@@ -26,7 +26,7 @@
   </header>
 
   <main class="page-wrap">
-    <!-- 全局车辆连接栏（精简统一，告别混乱双栏选车） -->
+    <!-- 全局车辆连接栏 -->
     <section class="card connect-card">
       <div class="card-head">
         <h2>车辆连接与 Encryption2 认证</h2>
@@ -56,16 +56,17 @@
       </div>
     </section>
 
-    <!-- 单任务功能导航栏（一次只专注操作一种功能项） -->
+    <!-- 单任务 6 Tab 功能导航栏 -->
     <nav class="tab-nav" id="mainTabNav">
       <button type="button" class="tab-btn active" data-tab="panel-bfg">🔋 电池计量 BFG</button>
+      <button type="button" class="tab-btn tab-vault" data-tab="panel-vault">📦 备份保险箱</button>
       <button type="button" class="tab-btn tab-safe" data-tab="panel-tft-safe">🟢 安全·左TFT</button>
       <button type="button" class="tab-btn tab-warn" data-tab="panel-dis-danger">🟠 危险·右DIS</button>
       <button type="button" class="tab-btn tab-danger" data-tab="panel-unknown">🔴 未知·隔离区</button>
       <button type="button" class="tab-btn" data-tab="panel-tools">🛠️ 灯光/寄存器/日志</button>
     </nav>
 
-    <!-- Tab 1：电池计量 BFG（整合 Ninebot-BFG + NinebotDebug-web） -->
+    <!-- Tab 1：电池计量 BFG -->
     <section id="panel-bfg" class="card tab-panel active">
       <div class="card-head">
         <h2>电池电压与电容量标定 (BFG 0x10 计量模块)</h2>
@@ -105,7 +106,79 @@
       </div>
     </section>
 
-    <!-- Tab 2：安全操作区 —— D/D3X 组合屏左 TFT (0x23) -->
+    <!-- Tab 2：原厂备份与一键回滚保险箱 -->
+    <section id="panel-vault" class="card card-vault tab-panel">
+      <div class="card-head">
+        <h2>📦 原厂备份与一键回滚保险箱 (IndexedDB)</h2>
+        <span class="tag tag-vault">断网可用 · 按车归档</span>
+      </div>
+
+      <div class="vault-alert">
+        <strong>协议实情与备份方案：</strong>
+        <code>BFG (0x10)</code> 及部分仪表参数寄存器开放了只读指令，连车后可直接提取参数快照；而九号蓝牙 IAP 协议<strong>只支持单向写固件、不支持从车里读出完整 DIS/TFT Flash 二进制</strong>。因此本保险箱支持「① 一键存官方原厂包」与「② 上传自备原厂 `.bin` 绑定到本车 SN」，刷坏时可直接从本机保险箱调取刷回（地库无网络也能恢复）。
+      </div>
+
+      <!-- A. 连车自动提取参数快照 -->
+      <div class="sub-box">
+        <h3>A. 整车原厂参数快照（连车直接提取）</h3>
+        <p class="dim-text">读取并永久保存当前车辆的 BFG Profile、SOC、容量及 DIS `0x1A / 0x3D / 0x92`、`TFT 0x23:0x1A` 只读信息。</p>
+        <div class="btn-row" style="margin-bottom:10px;">
+          <button id="btnExtractSnapshot" class="btn btn-primary btn-main requires-auth" type="button" disabled>提取并保存当前车辆参数快照</button>
+        </div>
+        <div id="snapshotList" class="vault-list">
+          <div class="dim-text">暂无已保存的车辆参数快照。</div>
+        </div>
+      </div>
+
+      <!-- B. 原厂固件 .bin 本地保险箱 -->
+      <div class="sub-box">
+        <h3>B. 原厂固件 `.bin` 保险箱（DIS 0x01 / TFT 0x23）</h3>
+
+        <div class="form-row">
+          <label>
+            <span>快捷存入官方已验证原厂包</span>
+            <select id="selVaultOfficial"></select>
+          </label>
+          <div style="display:flex;align-items:flex-end;">
+            <button id="btnSaveOfficialToVault" class="btn btn-safe" style="width:100%;" type="button">联网校验并存入保险箱</button>
+          </div>
+        </div>
+
+        <div class="divider"></div>
+
+        <div class="form-row three-col">
+          <label>
+            <span>目标板卡</span>
+            <select id="selVaultBoard">
+              <option value="0x23">0x23 — 左 TFT 彩屏</option>
+              <option value="0x01">0x01 — 右 DIS 主仪表</option>
+            </select>
+          </label>
+          <label>
+            <span>绑定备注 / 车架 SN</span>
+            <input type="text" id="inVaultLabel" placeholder="默认自动填当前连接车 SN" />
+          </label>
+          <label>
+            <span>上传原厂安装包 (.bin)</span>
+            <input type="file" id="fileVaultManual" accept=".bin" />
+          </label>
+        </div>
+        <div class="btn-row" style="margin-bottom:10px;">
+          <button id="btnSaveManualToVault" class="btn btn-primary btn-main" type="button" disabled>存入本机原厂固件保险箱</button>
+        </div>
+
+        <div class="progress-wrap" id="vaultProgressWrap" style="display:none;">
+          <div class="progress-bar"><div id="vaultProgressFill" style="width:0%"></div></div>
+          <span id="vaultProgressText">0%</span>
+        </div>
+
+        <div id="firmwareVaultList" class="vault-list">
+          <div class="dim-text">保险箱内暂无原厂固件文件，建议刷机前先在此存入对应原厂包。</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab 3：安全操作区 —— D/D3X 组合屏左 TFT (0x23) -->
     <section id="panel-tft-safe" class="card card-safe tab-panel">
       <div class="card-head">
         <h2>🟢 安全操作：组合屏左 TFT (0x23) · 功率与电压面板</h2>
@@ -114,7 +187,7 @@
 
       <div class="safe-alert">
         <strong>适用条件与安全边界：</strong>
-        本区面向 <strong>D / D3X 系列组合屏（<code>AB.07.22.00.0012</code>：M95C+ MK2 / M+ MK2 / MZ MIX 24 / F2Z / FZ / N3 / C+ / Q 等）左侧 2.4 寸半彩小屏</strong>。仅写入 <code>TFT (0x23)</code>，完全不触碰右侧 <code>DIS (0x01)</code>；即使左屏异常，右侧数字仪表与整车自检仍可正常开机行驶，且随时可通过下方「原厂 v341 恢复包」还原。
+        本区面向 <strong>D / D3X 系列组合屏（<code>AB.07.22.00.0012</code>：M95C+ MK2 / M+ MK2 / MZ MIX 24 / F2Z / FZ / N3 / C+ / Q 等）左侧 2.4 寸半彩小屏</strong>。仅写入 <code>TFT (0x23)</code>，不影响右侧 <code>DIS (0x01)</code> 与整车自检，随时可用「原厂 v341 恢复包」还原。
       </div>
 
       <div class="sub-box">
@@ -127,7 +200,7 @@
 
       <div class="sub-box">
         <h3>方式 B：本地刷入电压/电流/功率面板（如 power_panel_v17）</h3>
-        <p class="dim-text">选择你本地的 1.79MB 级 Z019 TFT 固件（例如 <code>power_panel_v17</code>）。系统会自动校验前 8 字节硬件指纹必须为 <code>57 92 41 B2 52 9D 00 0D</code>，若误选 4MB 全彩大屏或 DIS 固件将直接拦截！</p>
+        <p class="dim-text">选择本地 1.79MB 级 Z019 TFT 固件。系统强校验前 8 字节指纹必须为 <code>57 92 41 B2 52 9D 00 0D</code>，误选 4MB 全彩大屏或 DIS 固件将直接拦截。</p>
         <label class="full-label">
           <span>选择本地 Z019 TFT 固件 (.bin)</span>
           <input type="file" id="fileSafeTft" accept=".bin" />
@@ -144,7 +217,7 @@
       </div>
     </section>
 
-    <!-- Tab 3：危险操作区 —— 右 DIS 主仪表 (0x01)，仅限有原厂救砖包车型 -->
+    <!-- Tab 4：危险操作区 —— 右 DIS 主仪表 (0x01) -->
     <section id="panel-dis-danger" class="card card-warn tab-panel">
       <div class="card-head">
         <h2>🟠 危险操作：右 DIS 主仪表 (0x01)</h2>
@@ -153,9 +226,10 @@
 
       <div class="warn-box">
         <strong>高风险提示：</strong>
-        右侧 <code>DIS (0x01)</code> 参与整车控制器通信与上电自检，刷错会导致无法开机成砖！为保障可救砖性，<strong>本区严格筛选并仅收录 5 款内置「原厂恢复/救砖包」的车型</strong>。若你的车型不在列表中，本区禁止混刷。
+        右侧 <code>DIS (0x01)</code> 参与整车控制器通信与上电自检，刷错会导致无法开机成砖！<strong>本区严格筛选并仅收录 5 款内置「原厂恢复/救砖包」的车型</strong>。不在列表中的车型禁止在此混刷。
       </div>
 
+      <div id="disVaultHint" class="meta-box">保险箱状态检测中…</div>
       <div id="disMatchBanner" class="meta-box">尚未连接车辆：可预先浏览 5 款支持救砖的车型固件；连车后将按 SN 前缀自动校验匹配度。</div>
 
       <div class="form-row">
@@ -186,7 +260,7 @@
       </div>
     </section>
 
-    <!-- Tab 4：未知操作区 —— 独立隔离，强制二次确认 -->
+    <!-- Tab 5：未知操作区 —— 独立隔离，强制二次确认 -->
     <section id="panel-unknown" class="card card-danger tab-panel">
       <div class="card-head">
         <h2>🔴 未知操作：独立隔离自选刷写区</h2>
@@ -195,8 +269,10 @@
 
       <div class="danger-alert">
         <strong>极高风险隔离警告：</strong>
-        本区用于<strong>没有预设车型选项、或自行研究的未知固件</strong>。系统不会阻拦跨平台写入，若强行向 <code>DIS (0x01)</code> 刷入不匹配固件将直接导致车辆无法开机且可能无软件救砖手段！<strong>本区强制要求执行两步独立确认后才允许刷入。</strong>
+        本区用于<strong>没有预设车型选项、或自行研究的未知固件</strong>。强行向 <code>DIS (0x01)</code> 刷入不匹配固件将导致车辆无法开机且可能无软件救砖手段！建议先在「📦 备份保险箱」上传好该车原厂包。<strong>本区强制要求执行两步独立确认后才允许写入。</strong>
       </div>
+
+      <div id="unknownVaultHint" class="meta-box">保险箱状态检测中…</div>
 
       <div class="form-row">
         <label>
@@ -230,14 +306,13 @@
       </div>
     </section>
 
-    <!-- Tab 5：灯光 / 寄存器调试 / 原始日志 -->
+    <!-- Tab 6：灯光 / 寄存器调试 / 原始日志 -->
     <section id="panel-tools" class="card tab-panel">
       <div class="card-head">
         <h2>🛠️ 灯光控制 / 寄存器摸底 / 原始 BLE 日志</h2>
         <span class="tag">日常辅助调试</span>
       </div>
 
-      <!-- RGB 把手灯条 -->
       <div class="sub-box">
         <h3>把手 RGB 灯条控制 (Handle 142 / 157，搬运自 NinebotDebug-web)</h3>
         <div class="rgb-row">
@@ -254,7 +329,6 @@
         </div>
       </div>
 
-      <!-- 寄存器只读摸底 & 手工发帧 -->
       <div class="sub-box">
         <h3>寄存器调试台 &amp; 手工 5A A5 发帧</h3>
         <div class="form-row three-col">
@@ -290,7 +364,6 @@
         </div>
       </div>
 
-      <!-- 实时 BLE 收发日志 -->
       <div class="sub-box">
         <div class="card-head" style="margin-bottom:8px;padding-bottom:6px;">
           <h3 style="margin:0;">原始 BLE 收发日志</h3>
@@ -307,9 +380,8 @@
       </div>
     </section>
 
-    <!-- 底部开源引用声明 -->
     <footer class="footer-note">
-      <div><strong>开源引用声明 (MIT License)：</strong>整合与移植自
+      <div><strong>Ninebot Blue Pro · 开源引用声明 (MIT License)：</strong>整合与移植自
         <a href="https://github.com/EVWD1337/NinebotDebug" target="_blank" rel="noreferrer">EVWD1337/NinebotDebug</a>（恶世）、
         <a href="https://github.com/yangslhappy/NinebotDebug-web" target="_blank" rel="noreferrer">yangslhappy/NinebotDebug-web</a>、
         <a href="https://github.com/sunce66666666/Ninebot-BFG-Calibration" target="_blank" rel="noreferrer">sunce66666666/Ninebot-BFG-Calibration</a> 与

@@ -1,5 +1,5 @@
 /**
- * Ninebot Debug BLE Pro 主控制逻辑
+ * Ninebot Blue Pro 主控制逻辑
  * 整合自 EVWD1337/NinebotDebug、yangslhappy/NinebotDebug-web、
  * sunce66666666/Ninebot-BFG-Calibration 与 DongAier/Ninebot-BFG (MIT License)
  */
@@ -33,6 +33,15 @@ import {
   inspectBinaryHeader,
   loadOnlineFirmware
 } from './data/catalog.js';
+import {
+  deleteFirmwareBackup,
+  deleteSnapshot,
+  getFirmwareBackup,
+  listFirmwareBackups,
+  listSnapshots,
+  saveFirmwareBackup,
+  saveSnapshot
+} from './data/vault.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -44,6 +53,10 @@ let currentBfgState = null;
 let safeTftBytes = null;
 let safeTftName = '';
 let safeTftValid = false;
+
+// 保险箱手动上传临时缓冲
+let vaultManualFileBytes = null;
+let vaultManualFileName = '';
 
 // 未知隔离区本地固件状态与两步确认锁
 let unknownFwBytes = null;
@@ -87,7 +100,6 @@ function setProgress(prefix, pct) {
   if (txt) txt.textContent = `${pct}%`;
 }
 
-// BLE 客户端实例
 const client = new NinebotBleClient({
   onLog: (m) => appendLog(m),
   onStatus: (s) => {
@@ -99,6 +111,9 @@ const client = new NinebotBleClient({
     $('txtSerial').textContent = identity.serial;
     $('txtModelName').textContent = currentDetected ? currentDetected.displayName : '未知车型 (请用未知隔离区)';
     $('snWarningBanner').style.display = identity.serial.startsWith('N') ? 'block' : 'none';
+    if ($('inVaultLabel') && !$('inVaultLabel').value.trim()) {
+      $('inVaultLabel').value = identity.serial;
+    }
     const saved = localStorage.getItem(keyStorageName(identity.serial));
     $('txtKeyStatus').textContent = saved
       ? `本机已存密钥 (${saved.slice(0, 6)}...)`
@@ -106,12 +121,12 @@ const client = new NinebotBleClient({
         ? '车辆已有配对记录（本机无密钥，请点临时配对）'
         : '尚未配对';
 
-    // 若连上的车恰好在 5 个带 DIS 救砖包的车型里，自动选中对应车型
     if (currentDetected?.disModelId) {
       $('selDisModel').value = currentDetected.disModelId;
       populateDisAssets();
     }
     updateDisMatchBanner();
+    refreshVaultUI();
     refreshButtons();
   },
   onAuthenticated: () => {
@@ -129,12 +144,12 @@ const client = new NinebotBleClient({
     currentDetected = null;
     currentBfgState = null;
     updateDisMatchBanner();
+    refreshVaultUI();
     refreshButtons();
   }
 });
 
 function isCurrentCarBlockedForDis() {
-  // 若已连接实车，但该车 SN 不在 5 个带原厂救砖包的 DIS 车型中（如 2QDB M95C+ MK2），禁止在“危险·右DIS”混刷
   if (!currentIdentity) return false;
   return !currentDetected?.disModelId;
 }
@@ -155,20 +170,17 @@ function refreshButtons() {
     btn.disabled = !authed || busy;
   });
 
-  // 安全·左 TFT 本地按钮：必须已认证 + 通过 Z019 指纹校验
   $('btnFlashSafeLocalTft').disabled = !authed || busy || !safeTftValid || !safeTftBytes;
+  $('btnSaveManualToVault').disabled = !vaultManualFileBytes;
 
-  // 危险·右 DIS 按钮：必须已认证 + 勾选风险确认 + 未被车型不匹配拦截
   const disBlocked = isCurrentCarBlockedForDis();
   $('btnFlashDis').disabled = !authed || busy || !$('chkDisRiskConfirm').checked || disBlocked;
 
-  // 未知隔离区两步按钮逻辑
   const unknownReady = authed && !busy && Boolean(unknownFwBytes) && $('chkUnknownAck').checked;
   $('btnUnknownStep1').disabled = !unknownReady;
   $('btnUnknownStep2').disabled = !unknownReady || !unknownStep1Confirmed;
 }
 
-/* ---------------- Tab 切换（单任务导航） ---------------- */
 function initTabs() {
   document.querySelectorAll('#mainTabNav .tab-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -214,7 +226,7 @@ async function handlePair() {
       localStorage.setItem(keyStorageName(currentIdentity.serial), hexKey);
       $('txtKeyStatus').textContent = `本机已存密钥 (${hexKey.slice(0, 6)}...)`;
     }
-    appendLog(`临时配对成功，密钥已存入本机浏览器。`);
+    appendLog('临时配对成功，密钥已存入本机浏览器。');
   } catch (err) {
     appendLog(`临时配对失败：${err.message}`);
   } finally {
@@ -302,7 +314,269 @@ async function handleWriteBfg() {
   }
 }
 
-/* ---------------- Tab 2：安全 · 左 TFT (0x23) ---------------- */
+/* ---------------- Tab 2：原厂备份与一键回滚保险箱 ---------------- */
+function getOfficialBackupCandidates() {
+  const list = [
+    { id: 'tft_v341', boardId: '0x23', modelName: 'D/D3X 组合屏左 TFT', asset: SAFE_TFT_STOCK }
+  ];
+  for (const m of DIS_RESCUABLE_MODELS) {
+    for (const a of m.assets) {
+      if (a.isStock) {
+        list.push({ id: `${m.id}_${a.file}`, boardId: '0x01', modelName: m.name, asset: a });
+      }
+    }
+  }
+  return list;
+}
+
+function populateVaultOfficialSelect() {
+  const sel = $('selVaultOfficial');
+  const candidates = getOfficialBackupCandidates();
+  sel.innerHTML = '';
+  candidates.forEach((c, idx) => {
+    const opt = document.createElement('option');
+    opt.value = String(idx);
+    opt.textContent = `[${c.boardId}] ${c.modelName} — ${c.asset.label}`;
+    sel.appendChild(opt);
+  });
+}
+
+async function handleExtractSnapshot() {
+  try {
+    const sn = currentIdentity?.serial || 'UNKNOWN';
+    const bfg = await client.readBfgState();
+    updateBfgUI(bfg);
+
+    let disFwVer = null;
+    try {
+      const fw = await client.readDisRegister(0x1a, 2);
+      disFwVer = (fw[0] & 0xff) | ((fw[1] & 0xff) << 8);
+    } catch (_) {}
+
+    const snap = {
+      id: `snap_${sn}_${Date.now()}`,
+      sn,
+      modelName: currentDetected?.displayName || '未知车型',
+      bfgProfile: bfg.profile,
+      soc: bfg.soc,
+      capacity: bfg.capacity,
+      voltageConfig: bfg.voltageConfig,
+      meterVersion: bfg.meterVersion,
+      disFwVer,
+      savedAt: new Date().toISOString()
+    };
+    await saveSnapshot(snap);
+    appendLog(`已提取并保存车辆 ${sn} 的原厂参数快照！`);
+    await refreshVaultUI();
+  } catch (err) {
+    appendLog(`提取参数快照失败：${err.message}`);
+  }
+}
+
+async function handleSaveOfficialToVault() {
+  const candidates = getOfficialBackupCandidates();
+  const picked = candidates[Number($('selVaultOfficial').value)] || candidates[0];
+  try {
+    setProgress('vault', 0);
+    const bytes = await loadOnlineFirmware(picked.asset, appendLog);
+    const { fpSpaced, platform } = inspectBinaryHeader(bytes);
+    const rec = {
+      id: `fw_${picked.boardId}_${picked.asset.file}`,
+      sn: currentIdentity?.serial || picked.modelName,
+      boardId: picked.boardId,
+      fileName: picked.asset.file,
+      label: `${picked.modelName} · ${picked.asset.label}`,
+      size: bytes.length,
+      fpSpaced,
+      platformName: platform?.name || picked.modelName,
+      sha256: picked.asset.sha.toUpperCase(),
+      source: '官方在线校验缓存',
+      savedAt: new Date().toISOString(),
+      bytes
+    };
+    await saveFirmwareBackup(rec);
+    setProgress('vault', 100);
+    appendLog(`已存入本机保险箱：${rec.fileName}`);
+    await refreshVaultUI();
+  } catch (err) {
+    appendLog(`存入官方原厂包失败：${err.message}`);
+  }
+}
+
+async function handleSaveManualToVault() {
+  if (!vaultManualFileBytes) return;
+  try {
+    const boardId = $('selVaultBoard').value;
+    const label = ($('inVaultLabel').value || '').trim() || currentIdentity?.serial || '自备原厂包';
+    const hash = toHex(await sha256(vaultManualFileBytes)).toUpperCase();
+    const { fpSpaced, platform } = inspectBinaryHeader(vaultManualFileBytes);
+    const rec = {
+      id: `fw_manual_${Date.now()}`,
+      sn: currentIdentity?.serial || label,
+      boardId,
+      fileName: vaultManualFileName,
+      label,
+      size: vaultManualFileBytes.length,
+      fpSpaced,
+      platformName: platform?.name || '自定义/未知平台',
+      sha256: hash,
+      source: '本地手动上传',
+      savedAt: new Date().toISOString(),
+      bytes: vaultManualFileBytes
+    };
+    await saveFirmwareBackup(rec);
+    appendLog(`已将自备原厂包「${vaultManualFileName}」存入保险箱 (绑定 ${label})。`);
+    vaultManualFileBytes = null;
+    vaultManualFileName = '';
+    $('fileVaultManual').value = '';
+    refreshButtons();
+    await refreshVaultUI();
+  } catch (err) {
+    appendLog(`保存本地原厂包失败：${err.message}`);
+  }
+}
+
+async function refreshVaultUI() {
+  try {
+    const [snaps, fws] = await Promise.all([listSnapshots(), listFirmwareBackups()]);
+    const snapEl = $('snapshotList');
+    const fwEl = $('firmwareVaultList');
+
+    if (snapEl) {
+      if (!snaps.length) {
+        snapEl.innerHTML = '<div class="dim-text">暂无已保存的车辆参数快照。</div>';
+      } else {
+        snapEl.innerHTML = '';
+        for (const s of snaps) {
+          const volt = bfgNominalVoltage(s.bfgProfile);
+          const cap = bfgFormatCapacity(bfgExpectedCore(s.bfgProfile));
+          const item = document.createElement('div');
+          item.className = 'vault-item';
+          item.innerHTML = `
+            <div class="vault-item-head">
+              <span>${s.sn} (${s.modelName})</span>
+              <span>Profile 0x${s.bfgProfile.toString(16).toUpperCase().padStart(2, '0')} · ${volt > 0 ? `${volt}V` : '?'} ${cap}</span>
+            </div>
+            <div class="vault-item-meta">DIS固件: ${formatVersion(s.disFwVer)} · 计量: ${formatVersion(s.meterVersion)} · 0x92: 0x${(s.voltageConfig ?? 0).toString(16).toUpperCase()} · 保存于 ${s.savedAt.slice(0, 19).replace('T', ' ')}</div>
+            <div class="btn-row">
+              <button type="button" class="btn btn-sm btn-safe btn-snap-restore requires-auth">恢复此 BFG 参数</button>
+              <button type="button" class="btn btn-sm btn-snap-export">导出 JSON</button>
+              <button type="button" class="btn btn-sm btn-ghost btn-snap-del">删除</button>
+            </div>`;
+          item.querySelector('.btn-snap-restore').addEventListener('click', async () => {
+            if (!window.confirm(`确认将本车 BFG 恢复为快照 Profile 0x${s.bfgProfile.toString(16).toUpperCase().padStart(2, '0')}？`)) return;
+            try {
+              await client.writeBfgProfile(s.bfgProfile);
+              appendLog(`已从快照恢复 BFG Profile 0x${s.bfgProfile.toString(16).toUpperCase().padStart(2, '0')}`);
+              await handleReadBfg();
+            } catch (err) {
+              appendLog(`恢复 BFG 快照失败：${err.message}`);
+            }
+          });
+          item.querySelector('.btn-snap-export').addEventListener('click', () => {
+            const blob = new Blob([JSON.stringify(s, null, 2)], { type: 'application/json' });
+            const a = document.createElement('a');
+            a.href = URL.createObjectURL(blob);
+            a.download = `snapshot_${s.sn}.json`;
+            a.click();
+            setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+          });
+          item.querySelector('.btn-snap-del').addEventListener('click', async () => {
+            await deleteSnapshot(s.id);
+            await refreshVaultUI();
+          });
+          snapEl.appendChild(item);
+        }
+      }
+    }
+
+    if (fwEl) {
+      if (!fws.length) {
+        fwEl.innerHTML = '<div class="dim-text">保险箱内暂无原厂固件文件，建议刷机前先在此存入对应原厂包。</div>';
+      } else {
+        fwEl.innerHTML = '';
+        for (const fw of fws) {
+          const item = document.createElement('div');
+          item.className = 'vault-item';
+          item.innerHTML = `
+            <div class="vault-item-head">
+              <span>[${fw.boardId}] ${fw.label || fw.fileName}</span>
+              <span>${fw.size.toLocaleString()} B</span>
+            </div>
+            <div class="vault-item-meta">文件: ${fw.fileName} · 来源: ${fw.source}\n指纹: ${fw.fpSpaced} (${fw.platformName})\nSHA-256: ${fw.sha256}</div>
+            <div class="btn-row">
+              <button type="button" class="btn btn-sm btn-warn btn-fw-flash requires-auth">调取原厂备份刷回</button>
+              <button type="button" class="btn btn-sm btn-fw-export">导出 .bin</button>
+              <button type="button" class="btn btn-sm btn-ghost btn-fw-del">删除</button>
+            </div>`;
+          item.querySelector('.btn-fw-flash').addEventListener('click', async () => {
+            const rec = await getFirmwareBackup(fw.id);
+            if (!rec || !rec.bytes) return;
+            const boardId = parseHexByte(rec.boardId, TFT_BOARD_ID);
+            const ok = window.confirm(
+              `【原厂回滚 · 单次确认】确认从保险箱调取「${rec.fileName}」刷回至板卡 ${rec.boardId}？\n刷写期间请勿断电！`
+            );
+            if (!ok) return;
+            try {
+              setProgress('vault', 0);
+              await client.flash(boardId, rec.bytes, {
+                onStage: (m) => appendLog(`[保险箱回滚 ${rec.boardId}] ${m}`),
+                onProgress: (pct) => setProgress('vault', pct)
+              });
+              appendLog(`原厂备份「${rec.fileName}」刷回完成！`);
+            } catch (err) {
+              appendLog(`原厂备份刷回失败：${err.message}`);
+            } finally {
+              refreshButtons();
+            }
+          });
+          item.querySelector('.btn-fw-export').addEventListener('click', async () => {
+            const rec = await getFirmwareBackup(fw.id);
+            if (!rec || !rec.bytes) return;
+            const blob = new Blob([rec.bytes], { type: 'application/octet-stream' });
+            const a = document.createElement('a');
+            a.href = URL.createObjectURL(blob);
+            a.download = rec.fileName;
+            a.click();
+            setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+          });
+          item.querySelector('.btn-fw-del').addEventListener('click', async () => {
+            await deleteFirmwareBackup(fw.id);
+            await refreshVaultUI();
+          });
+          fwEl.appendChild(item);
+        }
+      }
+    }
+
+    // 联动危险区与未知区的保险箱状态提醒
+    const disCount = fws.filter((x) => x.boardId === '0x01').length;
+    const tftCount = fws.filter((x) => x.boardId === '0x23').length;
+    const disHint = $('disVaultHint');
+    if (disHint) {
+      if (disCount > 0) {
+        disHint.className = 'meta-box ok';
+        disHint.textContent = `✔ 本地保险箱已存有 ${disCount} 份 DIS (0x01) 原厂备份，支持离线一键刷回。`;
+      } else {
+        disHint.className = 'meta-box warn';
+        disHint.textContent = '⚠ 保险箱内尚未存储任何 DIS (0x01) 原厂包！强烈建议先去「📦 备份保险箱」存入对应原厂包再刷写。';
+      }
+    }
+    const unkHint = $('unknownVaultHint');
+    if (unkHint) {
+      unkHint.className = disCount + tftCount > 0 ? 'meta-box ok' : 'meta-box warn';
+      unkHint.textContent =
+        disCount + tftCount > 0
+          ? `✔ 本地保险箱当前已有 ${tftCount} 份 TFT (0x23) 与 ${disCount} 份 DIS (0x01) 原厂备份。`
+          : '⚠ 保险箱内暂无原厂固件备份！建议先在「📦 备份保险箱」提取快照并存入原厂安装包。';
+    }
+    refreshButtons();
+  } catch (err) {
+    appendLog(`读取保险箱状态失败：${err.message}`);
+  }
+}
+
+/* ---------------- Tab 3：安全 · 左 TFT (0x23) ---------------- */
 async function handleSelectSafeTft(file) {
   safeTftBytes = null;
   safeTftName = '';
@@ -380,7 +654,7 @@ async function handleFlashSafeLocalTft() {
   }
 }
 
-/* ---------------- Tab 3：危险 · 右 DIS (0x01) ---------------- */
+/* ---------------- Tab 4：危险 · 右 DIS (0x01) ---------------- */
 function populateDisModels() {
   const sel = $('selDisModel');
   sel.innerHTML = '';
@@ -423,7 +697,7 @@ function updateDisMatchBanner() {
   if (currentDetected?.disModelId) {
     const m = DIS_RESCUABLE_MODELS.find((x) => x.id === currentDetected.disModelId);
     box.className = 'meta-box ok';
-    box.textContent = `✔ 已连接车辆「${currentDetected.displayName}」匹配内置救砖方案「${m?.name || ''}」，可安全使用本区单次确认刷写或随时恢复原厂。`;
+    box.textContent = `✔ 已连接车辆「${currentDetected.displayName}」匹配内置救砖方案「${m?.name || ''}」，可使用本区单次确认刷写或随时恢复原厂。`;
   } else {
     box.className = 'meta-box bad';
     box.textContent =
@@ -454,7 +728,7 @@ async function handleFlashDis() {
   }
 }
 
-/* ---------------- Tab 4：未知 · 隔离自选刷写（强制二次确认） ---------------- */
+/* ---------------- Tab 5：未知 · 隔离自选刷写（强制二次确认） ---------------- */
 async function handleSelectUnknownFw(file) {
   unknownFwBytes = null;
   unknownFwName = '';
@@ -520,7 +794,7 @@ async function handleUnknownStep2() {
   }
 }
 
-/* ---------------- Tab 5：灯光 / 寄存器 / 自检 ---------------- */
+/* ---------------- Tab 6：灯光 / 寄存器 / 自检 ---------------- */
 function rgbBytesFromHex(hex6) {
   const clean = hex6.replace(/^#/, '');
   const r = parseInt(clean.slice(0, 2), 16) || 0;
@@ -601,7 +875,7 @@ async function handleProbeCommon() {
 }
 
 async function runSelfTest() {
-  appendLog('=== 开始 Ninebot Debug BLE Pro 离线自检 ===');
+  appendLog('=== 开始 Ninebot Blue Pro 离线自检 ===');
   try {
     const enc = await Encryption2.create('2QDBB2533J1283');
     const plainInit = hex('5AA5003E045B00');
@@ -635,6 +909,16 @@ async function runSelfTest() {
       throw new Error('CRC/MD5/SHA256 异常');
     }
     appendLog('✔ IAP CRC32 / MD5 / SHA-256 基础原语通过');
+
+    // IndexedDB 保险箱读写往返自检
+    await saveSnapshot({ id: '__selftest__', sn: 'TEST', modelName: 'SelfTest', bfgProfile: 0x50, savedAt: new Date().toISOString() });
+    const allSnaps = await listSnapshots();
+    const hit = allSnaps.find((x) => x.id === '__selftest__');
+    await deleteSnapshot('__selftest__');
+    if (!hit || hit.bfgProfile !== 0x50) {
+      throw new Error('IndexedDB 保险箱读写校验失败');
+    }
+    appendLog('✔ IndexedDB 原厂备份保险箱读写与清理自检通过');
     appendLog('=== 全部自检 PASS ===');
   } catch (err) {
     appendLog(`✘ 自检失败：${err.message}`);
@@ -653,6 +937,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   initTabs();
   populateBfgIndexes();
+  populateVaultOfficialSelect();
   populateDisModels();
   client.debugCaptureBle = $('chkCaptureRaw').checked;
 
@@ -684,7 +969,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const idx = Number($('selBfgIndex').value);
     const target = bfgProfileForIndex(idx, vCode);
     const payload = {
-      tool: 'debug-ble-pro',
+      tool: 'ninebot-blue-pro',
       serial: currentIdentity?.serial || 'UNKNOWN',
       profile: currentBfgState?.profile ?? target,
       voltageLabel: bfgVoltageLabel((currentBfgState?.profile ?? target) & 0x0f),
@@ -712,6 +997,22 @@ document.addEventListener('DOMContentLoaded', () => {
       appendLog(`导入备份失败：${err.message}`);
     }
   });
+
+  // 保险箱
+  $('btnExtractSnapshot').addEventListener('click', handleExtractSnapshot);
+  $('btnSaveOfficialToVault').addEventListener('click', handleSaveOfficialToVault);
+  $('fileVaultManual').addEventListener('change', async (e) => {
+    const f = e.target.files?.[0];
+    if (!f) {
+      vaultManualFileBytes = null;
+      vaultManualFileName = '';
+    } else {
+      vaultManualFileBytes = new Uint8Array(await f.arrayBuffer());
+      vaultManualFileName = f.name;
+    }
+    refreshButtons();
+  });
+  $('btnSaveManualToVault').addEventListener('click', handleSaveManualToVault);
 
   // 安全·左 TFT
   $('fileSafeTft').addEventListener('change', (e) => handleSelectSafeTft(e.target.files?.[0]));
@@ -767,11 +1068,12 @@ document.addEventListener('DOMContentLoaded', () => {
     const blob = new Blob([$('logView').textContent], { type: 'text/plain;charset=utf-8' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = `debug_ble_pro_log_${Date.now()}.txt`;
+    a.download = `ninebot_blue_pro_log_${Date.now()}.txt`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   });
 
+  refreshVaultUI();
   refreshButtons();
-  appendLog('Ninebot Debug BLE Pro 初始化完成。请切换到上方对应功能页操作，或先点「连接车辆」。');
+  appendLog('Ninebot Blue Pro 初始化完成。可先切换到「📦 备份保险箱」提取或存入原厂备份，或直接连接车辆。');
 });
