@@ -1,0 +1,777 @@
+/**
+ * Ninebot Debug BLE Pro 主控制逻辑
+ * 整合自 EVWD1337/NinebotDebug、yangslhappy/NinebotDebug-web、
+ * sunce66666666/Ninebot-BFG-Calibration 与 DongAier/Ninebot-BFG (MIT License)
+ */
+import { NinebotBleClient } from './protocol/client.js';
+import {
+  BFG_CORE_BY_INDEX,
+  bfgExpectedCore,
+  bfgFormatCapacity,
+  bfgNominalVoltage,
+  bfgProfileForIndex,
+  bfgVoltageCodeFor,
+  bfgVoltageLabel
+} from './protocol/bfg.js';
+import {
+  DIS_BOARD_ID,
+  TFT_BOARD_ID,
+  UUID_SERVICE_NINEBOT,
+  UUID_SERVICE_NORDIC,
+  calculateIapCrc
+} from './protocol/constants.js';
+import { md5, sha256 } from './protocol/crypto.js';
+import { Encryption2 } from './protocol/encryption2.js';
+import { hex, toHex } from './protocol/bytes.js';
+import {
+  DIS_RESCUABLE_MODELS,
+  NINEBOT_SN_PREFIXES,
+  POWER_PANEL_V17_INFO,
+  SAFE_TFT_STOCK,
+  TFT_SAFE_FINGERPRINT,
+  detectModelBySn,
+  inspectBinaryHeader,
+  loadOnlineFirmware
+} from './data/catalog.js';
+
+const $ = (id) => document.getElementById(id);
+
+let currentIdentity = null;
+let currentDetected = null;
+let currentBfgState = null;
+
+// 安全左 TFT 本地固件状态
+let safeTftBytes = null;
+let safeTftName = '';
+let safeTftValid = false;
+
+// 未知隔离区本地固件状态与两步确认锁
+let unknownFwBytes = null;
+let unknownFwName = '';
+let unknownStep1Confirmed = false;
+
+function appendLog(msg) {
+  const logEl = $('logView');
+  if (!logEl) return;
+  const d = new Date();
+  const ts = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
+  logEl.textContent += `[${ts}] ${msg}\n`;
+  logEl.scrollTop = logEl.scrollHeight;
+}
+
+function keyStorageName(serial) {
+  return `ninebot_ble_key_${serial}`;
+}
+
+function formatHexSpaced(bytes) {
+  return Array.from(bytes, (b) => b.toString(16).toUpperCase().padStart(2, '0')).join(' ');
+}
+
+function formatVersion(val) {
+  if (val == null) return '—';
+  return `${(val >> 8) & 0x0f}.${(val >> 4) & 0x0f}.${val & 0x0f} (0x${val.toString(16).toUpperCase()})`;
+}
+
+function parseHexByte(str, fallback = 0x3d) {
+  const cleaned = String(str || '').trim().replace(/^0x/i, '');
+  if (!/^[0-9a-fA-F]{1,2}$/.test(cleaned)) return fallback;
+  return parseInt(cleaned, 16) & 0xff;
+}
+
+function setProgress(prefix, pct) {
+  const wrap = $(`${prefix}ProgressWrap`);
+  const fill = $(`${prefix}ProgressFill`);
+  const txt = $(`${prefix}ProgressText`);
+  if (wrap) wrap.style.display = 'flex';
+  if (fill) fill.style.width = `${pct}%`;
+  if (txt) txt.textContent = `${pct}%`;
+}
+
+// BLE 客户端实例
+const client = new NinebotBleClient({
+  onLog: (m) => appendLog(m),
+  onStatus: (s) => {
+    $('txtStatus').textContent = s;
+  },
+  onIdentity: (identity) => {
+    currentIdentity = identity;
+    currentDetected = detectModelBySn(identity.serial);
+    $('txtSerial').textContent = identity.serial;
+    $('txtModelName').textContent = currentDetected ? currentDetected.displayName : '未知车型 (请用未知隔离区)';
+    $('snWarningBanner').style.display = identity.serial.startsWith('N') ? 'block' : 'none';
+    const saved = localStorage.getItem(keyStorageName(identity.serial));
+    $('txtKeyStatus').textContent = saved
+      ? `本机已存密钥 (${saved.slice(0, 6)}...)`
+      : identity.savedKey
+        ? '车辆已有配对记录（本机无密钥，请点临时配对）'
+        : '尚未配对';
+
+    // 若连上的车恰好在 5 个带 DIS 救砖包的车型里，自动选中对应车型
+    if (currentDetected?.disModelId) {
+      $('selDisModel').value = currentDetected.disModelId;
+      populateDisAssets();
+    }
+    updateDisMatchBanner();
+    refreshButtons();
+  },
+  onAuthenticated: () => {
+    appendLog('Encryption2 认证成功！');
+    $('connBadge').textContent = '已认证';
+    $('connBadge').className = 'badge badge-ok';
+    refreshButtons();
+  },
+  onDisconnected: (reason) => {
+    appendLog(`连接已断开：${reason}`);
+    $('txtStatus').textContent = reason;
+    $('connBadge').textContent = '未连接';
+    $('connBadge').className = 'badge';
+    currentIdentity = null;
+    currentDetected = null;
+    currentBfgState = null;
+    updateDisMatchBanner();
+    refreshButtons();
+  }
+});
+
+function isCurrentCarBlockedForDis() {
+  // 若已连接实车，但该车 SN 不在 5 个带原厂救砖包的 DIS 车型中（如 2QDB M95C+ MK2），禁止在“危险·右DIS”混刷
+  if (!currentIdentity) return false;
+  return !currentDetected?.disModelId;
+}
+
+function refreshButtons() {
+  const connected = Boolean(client.server && client.server.connected);
+  const authed = Boolean(client.authenticated);
+  const busy = Boolean(client.otaInProgress);
+  const serial = currentIdentity?.serial || '';
+  const hasSavedKey = serial ? Boolean(localStorage.getItem(keyStorageName(serial))) : false;
+
+  $('btnConnect').disabled = connected;
+  $('btnDisconnect').disabled = !connected;
+  $('btnPair').disabled = !connected || authed;
+  $('btnLogin').disabled = !connected || authed || !hasSavedKey;
+
+  document.querySelectorAll('.requires-auth').forEach((btn) => {
+    btn.disabled = !authed || busy;
+  });
+
+  // 安全·左 TFT 本地按钮：必须已认证 + 通过 Z019 指纹校验
+  $('btnFlashSafeLocalTft').disabled = !authed || busy || !safeTftValid || !safeTftBytes;
+
+  // 危险·右 DIS 按钮：必须已认证 + 勾选风险确认 + 未被车型不匹配拦截
+  const disBlocked = isCurrentCarBlockedForDis();
+  $('btnFlashDis').disabled = !authed || busy || !$('chkDisRiskConfirm').checked || disBlocked;
+
+  // 未知隔离区两步按钮逻辑
+  const unknownReady = authed && !busy && Boolean(unknownFwBytes) && $('chkUnknownAck').checked;
+  $('btnUnknownStep1').disabled = !unknownReady;
+  $('btnUnknownStep2').disabled = !unknownReady || !unknownStep1Confirmed;
+}
+
+/* ---------------- Tab 切换（单任务导航） ---------------- */
+function initTabs() {
+  document.querySelectorAll('#mainTabNav .tab-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('#mainTabNav .tab-btn').forEach((b) => b.classList.remove('active'));
+      document.querySelectorAll('.tab-panel').forEach((p) => p.classList.remove('active'));
+      btn.classList.add('active');
+      const panel = $(btn.dataset.tab);
+      if (panel) panel.classList.add('active');
+    });
+  });
+}
+
+/* ---------------- 连接与认证 ---------------- */
+async function handleConnect() {
+  try {
+    const showAll = $('chkAllBle').checked;
+    const reqOptions = showAll
+      ? null
+      : {
+          filters: NINEBOT_SN_PREFIXES.map((prefix) => ({ namePrefix: prefix })),
+          optionalServices: [UUID_SERVICE_NORDIC, UUID_SERVICE_NINEBOT]
+        };
+    $('connBadge').textContent = '连接中…';
+    $('connBadge').className = 'badge badge-warn';
+    const identity = await client.connect('', null, reqOptions);
+    $('connBadge').textContent = '已连接(待认证)';
+    $('connBadge').className = 'badge badge-warn';
+    appendLog(`识别车辆：SN=${identity.serial} (${currentDetected ? currentDetected.displayName : '未知车型'})`);
+    refreshButtons();
+  } catch (err) {
+    appendLog(`连接失败：${err.message}`);
+    $('connBadge').textContent = '未连接';
+    $('connBadge').className = 'badge badge-bad';
+    refreshButtons();
+  }
+}
+
+async function handlePair() {
+  try {
+    const secret16 = await client.pair();
+    const hexKey = toHex(secret16);
+    if (currentIdentity?.serial) {
+      localStorage.setItem(keyStorageName(currentIdentity.serial), hexKey);
+      $('txtKeyStatus').textContent = `本机已存密钥 (${hexKey.slice(0, 6)}...)`;
+    }
+    appendLog(`临时配对成功，密钥已存入本机浏览器。`);
+  } catch (err) {
+    appendLog(`临时配对失败：${err.message}`);
+  } finally {
+    refreshButtons();
+  }
+}
+
+async function handleLogin() {
+  try {
+    const serial = currentIdentity?.serial;
+    if (!serial) throw new Error('尚未获取到车辆 SN');
+    const savedHex = localStorage.getItem(keyStorageName(serial));
+    if (!savedHex) throw new Error('本机无该车密钥，请先执行「临时配对认证」');
+    await client.login(hex(savedHex));
+  } catch (err) {
+    appendLog(`密钥认证失败：${err.message}`);
+  } finally {
+    refreshButtons();
+  }
+}
+
+/* ---------------- Tab 1：BFG 计量模块 ---------------- */
+function populateBfgIndexes() {
+  const sel = $('selBfgIndex');
+  const vCode = Number($('selBfgVoltage').value);
+  const prevVal = sel.value || '5';
+  sel.innerHTML = '';
+  for (let idx = 0; idx <= 0x0f; idx++) {
+    const mah = idx === 5 && vCode === 2 ? 24500 : BFG_CORE_BY_INDEX[idx];
+    const opt = document.createElement('option');
+    opt.value = String(idx);
+    opt.textContent = `0x${idx.toString(16).toUpperCase()} — ${(mah / 1000).toFixed(1)} Ah`;
+    sel.appendChild(opt);
+  }
+  sel.value = prevVal;
+}
+
+function updateBfgUI(state) {
+  currentBfgState = state;
+  if (!state) return;
+  const pHex = `0x${state.profile.toString(16).toUpperCase().padStart(2, '0')}`;
+  const volt = bfgNominalVoltage(state.profile);
+  const capMah = bfgExpectedCore(state.profile);
+  $('bfgProfile').textContent = pHex;
+  $('bfgVoltCap').textContent = `${volt > 0 ? `${volt}V` : '未知'} / ${bfgFormatCapacity(capMah)}`;
+  $('bfgSocCap').textContent = `${state.soc}% / ${state.capacity} mAh`;
+  $('bfgDisInfo').textContent = `0x${(state.voltageConfig ?? 0).toString(16).toUpperCase()} / ${formatVersion(state.meterVersion)}`;
+  const vCode = bfgVoltageCodeFor(volt);
+  if (vCode >= 0) {
+    $('selBfgVoltage').value = String(vCode);
+    populateBfgIndexes();
+  }
+  $('selBfgIndex').value = String((state.profile >> 4) & 0x0f);
+}
+
+async function handleReadBfg() {
+  try {
+    const st = await client.readBfgState();
+    updateBfgUI(st);
+    appendLog(`BFG 读取成功：profile=0x${st.profile.toString(16).toUpperCase().padStart(2, '0')}, SOC=${st.soc}%`);
+  } catch (err) {
+    appendLog(`读取 BFG 失败：${err.message}`);
+  }
+}
+
+async function handleWriteBfg() {
+  try {
+    const serial = currentIdentity?.serial || '';
+    if (serial.startsWith('N')) {
+      if (!window.confirm(`安全拦截：${serial} 以 N 开头，确定仍要写入 BFG 计量模块吗？`)) return;
+    }
+    const vCode = Number($('selBfgVoltage').value);
+    const idx = Number($('selBfgIndex').value);
+    const target = bfgProfileForIndex(idx, vCode);
+    const mah = bfgExpectedCore(target);
+    if (!window.confirm(`确认写入 BFG：Profile 0x${target.toString(16).toUpperCase().padStart(2, '0')} (${bfgVoltageLabel(vCode)} / ${bfgFormatCapacity(mah)})？`)) {
+      return;
+    }
+    appendLog(`正在写入 BFG 0x${target.toString(16).toUpperCase().padStart(2, '0')}，等待回读校验…`);
+    await client.writeBfgProfile(target);
+    appendLog('BFG 写入并回读校验一致！');
+    await handleReadBfg();
+  } catch (err) {
+    appendLog(`BFG 写入失败：${err.message}`);
+  }
+}
+
+/* ---------------- Tab 2：安全 · 左 TFT (0x23) ---------------- */
+async function handleSelectSafeTft(file) {
+  safeTftBytes = null;
+  safeTftName = '';
+  safeTftValid = false;
+  const metaBox = $('safeTftMeta');
+  if (!file) {
+    metaBox.className = 'meta-box';
+    metaBox.textContent = '尚未选择本地左 TFT 固件。';
+    refreshButtons();
+    return;
+  }
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const hash = toHex(await sha256(bytes)).toUpperCase();
+  const { fpHex, fpSpaced, platform } = inspectBinaryHeader(bytes);
+  const isZ019 = fpHex === TFT_SAFE_FINGERPRINT && bytes.length >= 1600000 && bytes.length <= 2500000;
+
+  if (!isZ019) {
+    metaBox.className = 'meta-box bad';
+    metaBox.textContent =
+      `✘ 校验未通过（已拦截）：该文件不是 1.79MB 级 D3X 组合屏左 TFT 固件！\n` +
+      `文件：${file.name} (${bytes.length.toLocaleString()} B)\n` +
+      `前 8 字节指纹：${fpSpaced}\n` +
+      `识别归属：${platform ? platform.name : '未知格式'}\n` +
+      `如确需刷写未知/其他平台固件，请前往「🔴 未知·隔离区」。`;
+  } else {
+    safeTftBytes = bytes;
+    safeTftName = file.name;
+    safeTftValid = true;
+    const isV17 = hash === POWER_PANEL_V17_INFO.sha;
+    metaBox.className = 'meta-box ok';
+    metaBox.textContent =
+      `✔ 指纹校验通过：${isV17 ? POWER_PANEL_V17_INFO.label : 'D/D3X 组合屏 Z019 左 TFT 固件'}\n` +
+      `文件：${file.name} (${bytes.length.toLocaleString()} B)\n` +
+      `前 8 字节指纹：${fpSpaced}\n` +
+      `SHA-256：${hash}`;
+  }
+  refreshButtons();
+}
+
+async function handleFlashSafeStockTft() {
+  if (!window.confirm(`【单次确认】将在线下载并校验「${SAFE_TFT_STOCK.label}」刷入左侧 TFT (0x23)，是否继续？`)) {
+    return;
+  }
+  try {
+    setProgress('safeTft', 0);
+    const bytes = await loadOnlineFirmware(SAFE_TFT_STOCK, appendLog);
+    await client.flash(TFT_BOARD_ID, bytes, {
+      onStage: (m) => appendLog(`[TFT 0x23] ${m}`),
+      onProgress: (pct) => setProgress('safeTft', pct)
+    });
+    appendLog('原厂 TFT v341 恢复完成！');
+  } catch (err) {
+    appendLog(`原厂 TFT 刷写失败：${err.message}`);
+  } finally {
+    refreshButtons();
+  }
+}
+
+async function handleFlashSafeLocalTft() {
+  if (!safeTftValid || !safeTftBytes) return;
+  if (!window.confirm(`【单次确认】确认将「${safeTftName}」刷入左侧 TFT (0x23)？\n不影响右侧 DIS 与整车骑行。`)) {
+    return;
+  }
+  try {
+    setProgress('safeTft', 0);
+    await client.flash(TFT_BOARD_ID, safeTftBytes, {
+      onStage: (m) => appendLog(`[TFT 0x23] ${m}`),
+      onProgress: (pct) => setProgress('safeTft', pct)
+    });
+    appendLog('左侧 TFT 固件写入完成！');
+  } catch (err) {
+    appendLog(`左侧 TFT 刷写失败：${err.message}`);
+  } finally {
+    refreshButtons();
+  }
+}
+
+/* ---------------- Tab 3：危险 · 右 DIS (0x01) ---------------- */
+function populateDisModels() {
+  const sel = $('selDisModel');
+  sel.innerHTML = '';
+  for (const m of DIS_RESCUABLE_MODELS) {
+    const opt = document.createElement('option');
+    opt.value = m.id;
+    opt.textContent = `${m.name} [${m.snHint}]`;
+    sel.appendChild(opt);
+  }
+  populateDisAssets();
+}
+
+function populateDisAssets() {
+  const model = DIS_RESCUABLE_MODELS.find((m) => m.id === $('selDisModel').value) || DIS_RESCUABLE_MODELS[0];
+  const sel = $('selDisAsset');
+  sel.innerHTML = '';
+  model.assets.forEach((a, idx) => {
+    const opt = document.createElement('option');
+    opt.value = String(idx);
+    opt.textContent = a.label;
+    sel.appendChild(opt);
+  });
+  updateDisAssetMeta();
+}
+
+function updateDisAssetMeta() {
+  const model = DIS_RESCUABLE_MODELS.find((m) => m.id === $('selDisModel').value) || DIS_RESCUABLE_MODELS[0];
+  const asset = model.assets[Number($('selDisAsset').value)] || model.assets[0];
+  $('disAssetMeta').textContent =
+    `车型：${model.name}（${model.rescueNote}）\n文件名：${asset.file}\n大小：${asset.size.toLocaleString()} B | SHA-256：${asset.sha}`;
+}
+
+function updateDisMatchBanner() {
+  const box = $('disMatchBanner');
+  if (!currentIdentity) {
+    box.className = 'meta-box';
+    box.textContent = '尚未连接车辆：可预先浏览 5 款带原厂救砖包的车型固件；连车后将按 SN 前缀自动校验匹配度。';
+    return;
+  }
+  if (currentDetected?.disModelId) {
+    const m = DIS_RESCUABLE_MODELS.find((x) => x.id === currentDetected.disModelId);
+    box.className = 'meta-box ok';
+    box.textContent = `✔ 已连接车辆「${currentDetected.displayName}」匹配内置救砖方案「${m?.name || ''}」，可安全使用本区单次确认刷写或随时恢复原厂。`;
+  } else {
+    box.className = 'meta-box bad';
+    box.textContent =
+      `✘ 当前车辆（${currentDetected ? currentDetected.displayName : currentIdentity.serial}）无内置 DIS 原厂救砖包！\n` +
+      `为防止变砖，已禁止在本区执行跨车型 DIS 写入；若仅刷左侧彩屏请前往「🟢 安全·左TFT」。`;
+  }
+}
+
+async function handleFlashDis() {
+  if (isCurrentCarBlockedForDis()) return;
+  const model = DIS_RESCUABLE_MODELS.find((m) => m.id === $('selDisModel').value) || DIS_RESCUABLE_MODELS[0];
+  const asset = model.assets[Number($('selDisAsset').value)] || model.assets[0];
+  if (!window.confirm(`【危险操作 · 单次确认】确认向 DIS (0x01) 下载并刷入：\n${model.name} -> ${asset.label}？\n刷写期间切勿断电！`)) {
+    return;
+  }
+  try {
+    setProgress('dis', 0);
+    const bytes = await loadOnlineFirmware(asset, appendLog);
+    await client.flash(DIS_BOARD_ID, bytes, {
+      onStage: (m) => appendLog(`[DIS 0x01] ${m}`),
+      onProgress: (pct) => setProgress('dis', pct)
+    });
+    appendLog('DIS 固件写入完成！');
+  } catch (err) {
+    appendLog(`DIS 刷写失败：${err.message}`);
+  } finally {
+    refreshButtons();
+  }
+}
+
+/* ---------------- Tab 4：未知 · 隔离自选刷写（强制二次确认） ---------------- */
+async function handleSelectUnknownFw(file) {
+  unknownFwBytes = null;
+  unknownFwName = '';
+  unknownStep1Confirmed = false;
+  const box = $('unknownMetaBox');
+  if (!file) {
+    box.className = 'meta-box';
+    box.textContent = '尚未选择本地未知固件文件。';
+    refreshButtons();
+    return;
+  }
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const hash = toHex(await sha256(bytes)).toUpperCase();
+  const crc = calculateIapCrc(bytes);
+  const { fpSpaced, platform } = inspectBinaryHeader(bytes);
+  unknownFwBytes = bytes;
+  unknownFwName = file.name;
+  box.className = 'meta-box';
+  box.textContent =
+    `文件名：${file.name}\n` +
+    `大小：${bytes.length.toLocaleString()} B | IAP CRC32：0x${crc.toString(16).toUpperCase().padStart(8, '0')}\n` +
+    `前 8 字节指纹：${fpSpaced}\n` +
+    `指纹推算归属：${platform ? `${platform.name} (建议通道 ${platform.board})` : '未收录的未知平台'}\n` +
+    `SHA-256：${hash}`;
+  if (platform) $('selUnknownBoard').value = platform.board;
+  refreshButtons();
+}
+
+function handleUnknownStep1() {
+  if (!unknownFwBytes || !$('chkUnknownAck').checked) return;
+  const board = $('selUnknownBoard').value;
+  const ok = window.confirm(
+    `【第 1 次确认】即将准备刷写未知固件：\n文件：${unknownFwName} (${unknownFwBytes.length.toLocaleString()} B)\n目标板卡：${board}\n\n确认信息无误并解锁第 2 次最终确认按钮吗？`
+  );
+  if (ok) {
+    unknownStep1Confirmed = true;
+    appendLog(`未知隔离区第 1 次确认通过（${unknownFwName} -> ${board}），等待第 2 次最终确认。`);
+    refreshButtons();
+  }
+}
+
+async function handleUnknownStep2() {
+  if (!unknownStep1Confirmed || !unknownFwBytes) return;
+  const boardId = parseHexByte($('selUnknownBoard').value, TFT_BOARD_ID);
+  const boardLabel = boardId === TFT_BOARD_ID ? 'TFT (0x23)' : 'DIS (0x01)';
+  const ok = window.confirm(
+    `【第 2 次最终确认】警告：这将立即向 ${boardLabel} 写入未验证固件「${unknownFwName}」！\n刷写期间断电或固件不匹配可能导致变砖。\n\n最后一次确认：确定立即开始写入吗？`
+  );
+  if (!ok) return;
+
+  try {
+    setProgress('unknown', 0);
+    await client.flash(boardId, unknownFwBytes, {
+      onStage: (m) => appendLog(`[未知隔离区 ${boardLabel}] ${m}`),
+      onProgress: (pct) => setProgress('unknown', pct)
+    });
+    appendLog('未知固件 IAP 刷写流程已完成。');
+  } catch (err) {
+    appendLog(`未知固件刷写异常中止：${err.message}`);
+  } finally {
+    unknownStep1Confirmed = false;
+    refreshButtons();
+  }
+}
+
+/* ---------------- Tab 5：灯光 / 寄存器 / 自检 ---------------- */
+function rgbBytesFromHex(hex6) {
+  const clean = hex6.replace(/^#/, '');
+  const r = parseInt(clean.slice(0, 2), 16) || 0;
+  const g = parseInt(clean.slice(2, 4), 16) || 0;
+  const b = parseInt(clean.slice(4, 6), 16) || 0;
+  const w = $('chkRgbByte4').checked ? 0xff : 0x00;
+  return new Uint8Array([r, g, b, w]);
+}
+
+async function sendRgbColor(hex6) {
+  try {
+    const rgba = rgbBytesFromHex(hex6);
+    const mode = $('chkRgbNoResp').checked ? 'no-response' : 'with-response';
+    await client.setHandleRgbColors(rgba, rgba, { mode });
+    appendLog(`已发送灯条颜色 #${hex6.replace(/^#/, '')} (第4字节=${rgba[3]}, ${mode})`);
+  } catch (err) {
+    appendLog(`灯条写入失败：${err.message}`);
+  }
+}
+
+function decodeRegisterBytes(bytes) {
+  const parts = [`HEX: ${formatHexSpaced(bytes)}`];
+  if (bytes.length >= 2) {
+    const u16 = bytes[0] | (bytes[1] << 8);
+    parts.push(`u16_LE: ${u16} (0x${u16.toString(16).toUpperCase()})`);
+  }
+  if (bytes.length >= 4) {
+    const u32 = (bytes[0] | (bytes[1] << 8) | (bytes[2] << 16) | (bytes[3] << 24)) >>> 0;
+    parts.push(`u32_LE: ${u32}`);
+  }
+  const ascii = Array.from(bytes, (b) => (b >= 32 && b <= 126 ? String.fromCharCode(b) : '.')).join('');
+  parts.push(`ASCII: "${ascii}"`);
+  return parts.join('  |  ');
+}
+
+async function handleReadRegister() {
+  try {
+    const mod = parseHexByte($('selRegModule').value, 0x01);
+    const addr = parseHexByte($('inRegAddr').value, 0x3d);
+    const len = Math.max(1, Math.min(32, Number($('inRegLen').value) || 2));
+    const data = await client.readRegister(mod, addr, len);
+    const line = `[0x${mod.toString(16).toUpperCase().padStart(2, '0')} : 0x${addr.toString(16).toUpperCase().padStart(2, '0')} (${len}B)] ${decodeRegisterBytes(data)}`;
+    $('regResultBox').textContent = line;
+    appendLog(`读取寄存器成功 ${line}`);
+  } catch (err) {
+    $('regResultBox').textContent = `读取失败：${err.message}`;
+    appendLog(`读取寄存器失败：${err.message}`);
+  }
+}
+
+async function handleProbeCommon() {
+  const targets = [
+    { name: '仪表 SN (DIS 0x10)', mod: 0x01, idx: 0x10, len: 14 },
+    { name: '仪表固件版本 (DIS 0x1A)', mod: 0x01, idx: 0x1a, len: 2 },
+    { name: '计量版本 (DIS 0x3D)', mod: 0x01, idx: 0x3d, len: 2 },
+    { name: '仪表电压配置 (DIS 0x92)', mod: 0x01, idx: 0x92, len: 2 },
+    { name: 'BFG Profile (BFG 0x00)', mod: 0x10, idx: 0x00, len: 1 },
+    { name: 'BFG SOC (BFG 0x02)', mod: 0x10, idx: 0x02, len: 1 },
+    { name: 'BFG 容量 (BFG 0x1C)', mod: 0x10, idx: 0x1c, len: 2 },
+    { name: '左彩屏版本 (TFT 0x23:0x1A)', mod: 0x23, idx: 0x1a, len: 2 }
+  ];
+  const lines = ['=== 开始只读摸底探测 ==='];
+  for (const t of targets) {
+    if (!client.server || !client.server.connected || !client.authenticated) {
+      lines.push('⚠ 连接已断开，跳过后续项。');
+      $('regResultBox').textContent = lines.join('\n');
+      break;
+    }
+    try {
+      const data = await client.readRegister(t.mod, t.idx, t.len);
+      lines.push(`✔ ${t.name}: ${decodeRegisterBytes(data)}`);
+    } catch (err) {
+      lines.push(`✘ ${t.name}: 跳过 (${err.message})`);
+    }
+    $('regResultBox').textContent = lines.join('\n');
+  }
+  appendLog('批量只读摸底完成。');
+}
+
+async function runSelfTest() {
+  appendLog('=== 开始 Ninebot Debug BLE Pro 离线自检 ===');
+  try {
+    const enc = await Encryption2.create('2QDBB2533J1283');
+    const plainInit = hex('5AA5003E045B00');
+    if (toHex(enc.decryptInitial(enc.encryptInitial(plainInit))) !== toHex(plainInit)) {
+      throw new Error('Encryption2 Initial 往返异常');
+    }
+    appendLog('✔ Encryption2 Initial (0x5B) 往返校验通过');
+
+    await enc.establish(hex('00112233445566778899AABBCCDDEEFF'), hex('102030405060708090A0B0C0D0E0F000'));
+    const plainSes = hex('5AA5013E10010001');
+    const dec = await enc.decryptFrame(await enc.encryptFrame(5, plainSes));
+    if (!dec.valid || dec.counter !== 5 || toHex(dec.plain) !== toHex(plainSes)) {
+      throw new Error('Encryption2 会话 AES-CTR/MAC 异常');
+    }
+    appendLog('✔ Encryption2 AES-128-CTR + CBC-MAC 会话校验通过');
+
+    if (bfgExpectedCore(0x52) !== 24500 || bfgExpectedCore(0x50) !== 26000) {
+      throw new Error('BFG 容量表校验异常');
+    }
+    appendLog('✔ BFG 容量表校验通过 (0x52=24.5Ah, 0x50=26.0Ah)');
+
+    const snMatch = detectModelBySn('2QDBB2533J1283');
+    const hdr = inspectBinaryHeader(hex('579241B2529D000D00112233'));
+    if (!snMatch || snMatch.prefix !== '2QDB' || !hdr.platform?.safeTft) {
+      throw new Error('SN 识别或指纹字典校验异常');
+    }
+    appendLog(`✔ SN 识别 (${snMatch.displayName}) 与指纹字典 (${hdr.platform.name}) 校验通过`);
+
+    const crc = calculateIapCrc(new Uint8Array([1, 2, 3, 4]));
+    if (crc !== 0xfffffff5 || md5(new Uint8Array([1])).length !== 16 || (await sha256(new Uint8Array([1]))).length !== 32) {
+      throw new Error('CRC/MD5/SHA256 异常');
+    }
+    appendLog('✔ IAP CRC32 / MD5 / SHA-256 基础原语通过');
+    appendLog('=== 全部自检 PASS ===');
+  } catch (err) {
+    appendLog(`✘ 自检失败：${err.message}`);
+  }
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  const envBadge = $('bleEnvBadge');
+  if (navigator.bluetooth) {
+    envBadge.textContent = 'Web Bluetooth 就绪';
+    envBadge.className = 'badge badge-ok';
+  } else {
+    envBadge.textContent = '不支持 Web Bluetooth';
+    envBadge.className = 'badge badge-bad';
+  }
+
+  initTabs();
+  populateBfgIndexes();
+  populateDisModels();
+  client.debugCaptureBle = $('chkCaptureRaw').checked;
+
+  $('btnSelfTest').addEventListener('click', runSelfTest);
+  $('btnConnect').addEventListener('click', handleConnect);
+  $('btnPair').addEventListener('click', handlePair);
+  $('btnLogin').addEventListener('click', handleLogin);
+  $('btnDisconnect').addEventListener('click', () => client.disconnect('用户主动断开'));
+  $('btnClearKey').addEventListener('click', () => {
+    if (currentIdentity?.serial) {
+      localStorage.removeItem(keyStorageName(currentIdentity.serial));
+      $('txtKeyStatus').textContent = '本机密钥已清除';
+      appendLog(`已清除 ${currentIdentity.serial} 本机密钥。`);
+    } else {
+      Object.keys(localStorage)
+        .filter((k) => k.startsWith('ninebot_ble_key_'))
+        .forEach((k) => localStorage.removeItem(k));
+      appendLog('已清除本机全部九号密钥。');
+    }
+    refreshButtons();
+  });
+
+  // BFG
+  $('selBfgVoltage').addEventListener('change', populateBfgIndexes);
+  $('btnReadBfg').addEventListener('click', handleReadBfg);
+  $('btnWriteBfg').addEventListener('click', handleWriteBfg);
+  $('btnExportBfg').addEventListener('click', () => {
+    const vCode = Number($('selBfgVoltage').value);
+    const idx = Number($('selBfgIndex').value);
+    const target = bfgProfileForIndex(idx, vCode);
+    const payload = {
+      tool: 'debug-ble-pro',
+      serial: currentIdentity?.serial || 'UNKNOWN',
+      profile: currentBfgState?.profile ?? target,
+      voltageLabel: bfgVoltageLabel((currentBfgState?.profile ?? target) & 0x0f),
+      capacityText: bfgFormatCapacity(bfgExpectedCore(currentBfgState?.profile ?? target)),
+      savedAt: new Date().toISOString()
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `bfg_backup_${payload.serial}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  });
+  $('fileImportBfg').addEventListener('change', async (e) => {
+    const f = e.target.files?.[0];
+    if (!f) return;
+    try {
+      const obj = JSON.parse(await f.text());
+      if (typeof obj.profile !== 'number' || obj.profile < 0 || obj.profile > 255) throw new Error('无效备份');
+      if ((obj.profile & 0x0f) <= 2) $('selBfgVoltage').value = String(obj.profile & 0x0f);
+      populateBfgIndexes();
+      $('selBfgIndex').value = String((obj.profile >> 4) & 0x0f);
+      appendLog(`已导入 BFG 备份：Profile 0x${obj.profile.toString(16).toUpperCase().padStart(2, '0')}（尚未写入车辆）。`);
+    } catch (err) {
+      appendLog(`导入备份失败：${err.message}`);
+    }
+  });
+
+  // 安全·左 TFT
+  $('fileSafeTft').addEventListener('change', (e) => handleSelectSafeTft(e.target.files?.[0]));
+  $('btnFlashSafeStockTft').addEventListener('click', handleFlashSafeStockTft);
+  $('btnFlashSafeLocalTft').addEventListener('click', handleFlashSafeLocalTft);
+
+  // 危险·右 DIS
+  $('selDisModel').addEventListener('change', populateDisAssets);
+  $('selDisAsset').addEventListener('change', updateDisAssetMeta);
+  $('chkDisRiskConfirm').addEventListener('change', refreshButtons);
+  $('btnFlashDis').addEventListener('click', handleFlashDis);
+
+  // 未知·隔离区
+  $('fileUnknownFw').addEventListener('change', (e) => handleSelectUnknownFw(e.target.files?.[0]));
+  $('chkUnknownAck').addEventListener('change', () => {
+    if (!$('chkUnknownAck').checked) unknownStep1Confirmed = false;
+    refreshButtons();
+  });
+  $('selUnknownBoard').addEventListener('change', () => {
+    unknownStep1Confirmed = false;
+    refreshButtons();
+  });
+  $('btnUnknownStep1').addEventListener('click', handleUnknownStep1);
+  $('btnUnknownStep2').addEventListener('click', handleUnknownStep2);
+
+  // 工具与日志
+  $('btnSendRgb').addEventListener('click', () => sendRgbColor($('inRgbPicker').value));
+  document.querySelectorAll('.rgb-preset').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      $('inRgbPicker').value = `#${btn.dataset.hex}`;
+      sendRgbColor(btn.dataset.hex);
+    });
+  });
+  $('btnReadReg').addEventListener('click', handleReadRegister);
+  $('btnProbeCommon').addEventListener('click', handleProbeCommon);
+  $('btnSendRaw').addEventListener('click', async () => {
+    try {
+      const raw = hex($('inRawFrame').value);
+      if (raw.length < 7 || raw[0] !== 0x5a || raw[1] !== 0xa5) throw new Error('帧格式需以 5A A5 开头');
+      await client.sendRawPlain(raw);
+      appendLog(`已发送加密封装明文帧：${formatHexSpaced(raw)}`);
+    } catch (err) {
+      appendLog(`发帧失败：${err.message}`);
+    }
+  });
+  $('chkCaptureRaw').addEventListener('change', () => {
+    client.debugCaptureBle = $('chkCaptureRaw').checked;
+  });
+  $('btnClearLog').addEventListener('click', () => {
+    $('logView').textContent = '';
+  });
+  $('btnExportLog').addEventListener('click', () => {
+    const blob = new Blob([$('logView').textContent], { type: 'text/plain;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `debug_ble_pro_log_${Date.now()}.txt`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  });
+
+  refreshButtons();
+  appendLog('Ninebot Debug BLE Pro 初始化完成。请切换到上方对应功能页操作，或先点「连接车辆」。');
+});
