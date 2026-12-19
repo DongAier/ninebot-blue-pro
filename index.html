@@ -118,6 +118,33 @@
         <code>BFG (0x10)</code> 及部分仪表参数寄存器开放了只读指令，连车后可直接提取参数快照；而九号蓝牙 IAP 协议<strong>只支持单向写固件、不支持从车里读出完整 DIS/TFT Flash 二进制</strong>。因此本保险箱支持「① 一键存官方原厂包」与「② 上传自备原厂 `.bin` 绑定到本车 SN」，刷坏时可直接从本机保险箱调取刷回（地库无网络也能恢复）。
       </div>
 
+      <!-- 专属：M95C+ MK2 (2QDB) 离线强校验救砖中心 -->
+      <div class="sub-box" id="m95cRescueCard" style="border:1px solid rgba(63,185,80,0.45);background:rgba(63,185,80,0.06);">
+        <h3>🛡️ M95C+ MK2 (<code>2QDB</code>) 专属救砖中心（离线强校验）</h3>
+        <p class="dim-text">一次性将本地原厂亲生包存入浏览器 IndexedDB 保险箱后，程序会自动校验 SHA-256、大小与前 8 字节指纹；只要蓝牙仍在、即使地库断网，也可按锁定板号一键救砖。<strong>不上传任何 `.bin` 至云端。</strong></p>
+
+        <div class="form-row">
+          <div class="meta-box" id="m95cTftSlotStatus">左屏 TFT (0x23) · <code>0156_0156.bin</code> (v342)：检测中…</div>
+          <div class="meta-box" id="m95cDisSlotStatus">右屏 DIS (0x01) · <code>0B0C_0B0C.bin</code> (RAW M195CVCU)：检测中…</div>
+        </div>
+
+        <div class="form-row" style="margin-top:8px;">
+          <label>
+            <span>导入左屏原厂救砖包 (0156_0156.bin)</span>
+            <input type="file" id="fileM95cTftRescue" accept=".bin" />
+          </label>
+          <label>
+            <span>导入右屏原厂救砖包 (0B0C_0B0C.bin)</span>
+            <input type="file" id="fileM95cDisRescue" accept=".bin" />
+          </label>
+        </div>
+
+        <div class="btn-row" style="margin-top:8px;">
+          <button id="btnRescueM95cTft" class="btn btn-safe btn-main" type="button" disabled>一键救砖 · 左屏 TFT 原厂 (0x23 · 单次确认)</button>
+          <button id="btnRescueM95cDis" class="btn btn-warn btn-main" type="button" disabled>一键救砖 · 右屏 DIS 原厂 (0x01 · 二次确认)</button>
+        </div>
+      </div>
+
       <!-- A. 连车自动提取参数快照 -->
       <div class="sub-box">
         <h3>A. 整车原厂参数快照（连车直接提取）</h3>

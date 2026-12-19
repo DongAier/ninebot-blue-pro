@@ -25,13 +25,15 @@ import { Encryption2 } from './protocol/encryption2.js';
 import { hex, toHex } from './protocol/bytes.js';
 import {
   DIS_RESCUABLE_MODELS,
+  M95C_MK2_RESCUE_SPECS,
   NINEBOT_SN_PREFIXES,
   POWER_PANEL_V17_INFO,
   SAFE_TFT_STOCK,
   TFT_SAFE_FINGERPRINT,
   detectModelBySn,
   inspectBinaryHeader,
-  loadOnlineFirmware
+  loadOnlineFirmware,
+  matchM95cRescueSpec
 } from './data/catalog.js';
 import {
   deleteFirmwareBackup,
@@ -57,6 +59,9 @@ let safeTftValid = false;
 // 保险箱手动上传临时缓冲
 let vaultManualFileBytes = null;
 let vaultManualFileName = '';
+
+// M95C+ MK2 专属救砖槽位已验真记录 ID
+let m95cRescueIds = { tft: null, dis: null };
 
 // 未知隔离区本地固件状态与两步确认锁
 let unknownFwBytes = null;
@@ -179,6 +184,11 @@ function refreshButtons() {
   const unknownReady = authed && !busy && Boolean(unknownFwBytes) && $('chkUnknownAck').checked;
   $('btnUnknownStep1').disabled = !unknownReady;
   $('btnUnknownStep2').disabled = !unknownReady || !unknownStep1Confirmed;
+
+  const btnM95cTft = $('btnRescueM95cTft');
+  const btnM95cDis = $('btnRescueM95cDis');
+  if (btnM95cTft) btnM95cTft.disabled = !authed || busy || !m95cRescueIds.tft;
+  if (btnM95cDis) btnM95cDis.disabled = !authed || busy || !m95cRescueIds.dis;
 }
 
 function initTabs() {
@@ -491,16 +501,24 @@ async function refreshVaultUI() {
     }
 
     if (fwEl) {
+      m95cRescueIds = { tft: null, dis: null };
       if (!fws.length) {
         fwEl.innerHTML = '<div class="dim-text">保险箱内暂无原厂固件文件，建议刷机前先在此存入对应原厂包。</div>';
       } else {
         fwEl.innerHTML = '';
         for (const fw of fws) {
+          const rescueMatch = matchM95cRescueSpec(fw.sha256, fw.size, fw.fpHex);
+          if (rescueMatch) {
+            m95cRescueIds[rescueMatch.key] = fw.id;
+          }
+          const badgeHtml = rescueMatch
+            ? '<span class="tag tag-safe" style="margin-left:6px;font-size:11px;">✅ M95C+ MK2 原厂亲生救砖包 · SHA-256 已验真</span>'
+            : '';
           const item = document.createElement('div');
           item.className = 'vault-item';
           item.innerHTML = `
             <div class="vault-item-head">
-              <span>[${fw.boardId}] ${fw.label || fw.fileName}</span>
+              <span>[${fw.boardId}] ${fw.label || fw.fileName}${badgeHtml}</span>
               <span>${fw.size.toLocaleString()} B</span>
             </div>
             <div class="vault-item-meta">文件: ${fw.fileName} · 来源: ${fw.source}\n指纹: ${fw.fpSpaced} (${fw.platformName})\nSHA-256: ${fw.sha256}</div>
@@ -549,12 +567,38 @@ async function refreshVaultUI() {
       }
     }
 
+    // 同步 M95C+ MK2 专属救砖槽位 UI
+    const tftSlotEl = $('m95cTftSlotStatus');
+    const disSlotEl = $('m95cDisSlotStatus');
+    if (tftSlotEl) {
+      if (m95cRescueIds.tft) {
+        tftSlotEl.className = 'meta-box ok';
+        tftSlotEl.textContent = `✅ 左屏 TFT (0x23) · ${M95C_MK2_RESCUE_SPECS.tft.file} 已验真入库，支持离线一键救砖`;
+      } else {
+        tftSlotEl.className = 'meta-box warn';
+        tftSlotEl.textContent = `未入库：左屏 TFT (0x23) 请导入 ${M95C_MK2_RESCUE_SPECS.tft.file} (v342)`;
+      }
+    }
+    if (disSlotEl) {
+      if (m95cRescueIds.dis) {
+        disSlotEl.className = 'meta-box ok';
+        disSlotEl.textContent = `✅ 右屏 DIS (0x01) · ${M95C_MK2_RESCUE_SPECS.dis.file} 已验真入库，支持离线救砖`;
+      } else {
+        disSlotEl.className = 'meta-box warn';
+        disSlotEl.textContent = `未入库：右屏 DIS (0x01) 请导入 ${M95C_MK2_RESCUE_SPECS.dis.file} (RAW M195CVCU)`;
+      }
+    }
+
     // 联动危险区与未知区的保险箱状态提醒
     const disCount = fws.filter((x) => x.boardId === '0x01').length;
     const tftCount = fws.filter((x) => x.boardId === '0x23').length;
     const disHint = $('disVaultHint');
     if (disHint) {
-      if (disCount > 0) {
+      const is2qdb = String(currentIdentity?.serial || '').toUpperCase().startsWith('2QDB');
+      if (is2qdb && m95cRescueIds.dis) {
+        disHint.className = 'meta-box ok';
+        disHint.textContent = '✅ 已检测到 M95C+ MK2 (2QDB) 原厂右屏救砖包已验真入库，可前往「📦 备份保险箱」执行专属救砖。';
+      } else if (disCount > 0) {
         disHint.className = 'meta-box ok';
         disHint.textContent = `✔ 本地保险箱已存有 ${disCount} 份 DIS (0x01) 原厂备份，支持离线一键刷回。`;
       } else {
@@ -1013,6 +1057,89 @@ document.addEventListener('DOMContentLoaded', () => {
     refreshButtons();
   });
   $('btnSaveManualToVault').addEventListener('click', handleSaveManualToVault);
+
+  // M95C+ MK2 专属救砖中心
+  const bindM95cImport = (inputId, spec) => {
+    const el = $(inputId);
+    if (!el) return;
+    el.addEventListener('change', async (e) => {
+      const f = e.target.files?.[0];
+      if (!f) return;
+      try {
+        const bytes = new Uint8Array(await f.arrayBuffer());
+        const hash = toHex(await sha256(bytes)).toUpperCase();
+        const { fpHex, fpSpaced, platform } = inspectBinaryHeader(bytes);
+        if (hash !== spec.sha || bytes.length !== spec.size || fpHex !== spec.fpHex) {
+          throw new Error(
+            `校验未通过（已拒绝入库）：期望 ${spec.file} (${spec.size.toLocaleString()} B / 指纹 ${spec.fpHex} / SHA-256 ${spec.sha.slice(0, 12)}…)，实得 ${f.name} (${bytes.length.toLocaleString()} B / 指纹 ${fpHex} / SHA-256 ${hash.slice(0, 12)}…)`
+          );
+        }
+        await saveFirmwareBackup({
+          id: `m95c_rescue_${spec.key}`,
+          boardId: spec.boardId,
+          label: spec.label,
+          fileName: spec.file,
+          size: bytes.length,
+          fpHex,
+          fpSpaced,
+          platformName: platform?.name || spec.label,
+          sha256: hash,
+          source: 'M95C+ MK2 专属救砖导入（强校验通过）',
+          verifiedM95cRescue: true,
+          savedAt: new Date().toISOString(),
+          bytes
+        });
+        appendLog(`✅ 已验真并永久存入救砖包：${spec.label} (${spec.file})`);
+        el.value = '';
+        await refreshVaultUI();
+      } catch (err) {
+        appendLog(`❌ 导入救砖包失败：${err.message}`);
+        el.value = '';
+      }
+    });
+  };
+  bindM95cImport('fileM95cTftRescue', M95C_MK2_RESCUE_SPECS.tft);
+  bindM95cImport('fileM95cDisRescue', M95C_MK2_RESCUE_SPECS.dis);
+
+  const runM95cRescueFlash = async (spec, needDoubleConfirm) => {
+    const recId = m95cRescueIds[spec.key];
+    if (!recId) return;
+    const rec = await getFirmwareBackup(recId);
+    if (!rec || !rec.bytes) {
+      appendLog(`未在保险箱找到 ${spec.file}，请重新导入。`);
+      return;
+    }
+    const boardId = parseHexByte(spec.boardId, TFT_BOARD_ID);
+    if (needDoubleConfirm) {
+      const step1 = window.confirm(
+        `【高风险救砖 · 第 1/2 步确认】\n即将向右侧主控 DIS (${spec.boardId}) 刷回原厂亲生救砖包：\n${spec.label}\n(${spec.file}, ${rec.size.toLocaleString()} B)\n\n请确认车辆通电稳定，切勿中途断电或锁车！`
+      );
+      if (!step1) return;
+      const step2 = window.confirm(
+        `【高风险救砖 · 第 2/2 步最终确认】\n确定立刻开始写入右屏 DIS (${spec.boardId}) 吗？写入完成前不要退出页面！`
+      );
+      if (!step2) return;
+    } else {
+      const ok = window.confirm(
+        `【单次确认】即将向左侧半彩屏 TFT (${spec.boardId}) 刷回原厂救砖包：\n${spec.label}\n(${spec.file}, ${rec.size.toLocaleString()} B)\n\n刷写期间请勿断电！`
+      );
+      if (!ok) return;
+    }
+    try {
+      setProgress('vault', 0);
+      await client.flash(boardId, rec.bytes, {
+        onStage: (m) => appendLog(`[M95C+ MK2 救砖 ${spec.boardId}] ${m}`),
+        onProgress: (pct) => setProgress('vault', pct)
+      });
+      appendLog(`✅ M95C+ MK2 专属救砖完成：${spec.label}`);
+    } catch (err) {
+      appendLog(`❌ M95C+ MK2 专属救砖失败：${err.message}`);
+    } finally {
+      refreshButtons();
+    }
+  };
+  $('btnRescueM95cTft')?.addEventListener('click', () => runM95cRescueFlash(M95C_MK2_RESCUE_SPECS.tft, false));
+  $('btnRescueM95cDis')?.addEventListener('click', () => runM95cRescueFlash(M95C_MK2_RESCUE_SPECS.dis, true));
 
   // 安全·左 TFT
   $('fileSafeTft').addEventListener('change', (e) => handleSelectSafeTft(e.target.files?.[0]));

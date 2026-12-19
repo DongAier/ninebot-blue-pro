@@ -54,10 +54,11 @@ export const POWER_PANEL_V17_INFO = {
   label: 'Z019 左侧 TFT 电压/电流/功率面板 v17'
 };
 
-/** 12 大硬件平台前 8 字节指纹字典（用于本地 .bin 导入防误刷识别） */
+/** 15 大硬件平台前 8 字节指纹字典（用于本地 .bin 导入防误刷识别） */
 export const PLATFORM_FINGERPRINTS = {
   '579241B2529D000D': { board: '0x23', name: 'D/D3X 组合屏左 TFT (Z019/F2Z 1.79MB)', safeTft: true },
   'A2B579C7F23FDBAF': { board: '0x23', name: '全彩智驾大屏 TFT (MZ3/E80MK2 4MB 级)', safeTft: false },
+  'D7ABF04C4D326E0B': { board: '0x01', name: 'M95C+ MK2 (2QDB) 原厂 DIS (RAW M195CVCU)', safeTft: false },
   'F39A66C080C71D66': { board: '0x01', name: 'MZ MIX 2024 / WMDLB v601 / F2Z 救砖 DIS', safeTft: false },
   '0119B587C9D6826A': { board: '0x01', name: 'MZ MIX 25 / MZMAX 2025 DIS', safeTft: false },
   '597839F9D2BCC7AC': { board: '0x01', name: 'MMAX2 110P / MMAX110 MK2 DIS', safeTft: false },
@@ -67,8 +68,44 @@ export const PLATFORM_FINGERPRINTS = {
   '7DA302E4930366D9': { board: '0x01', name: 'F2Z v865 DIS', safeTft: false },
   '4A56A8D698BE9103': { board: '0x01', name: 'F2Z 110 MAX 2401 DIS', safeTft: false },
   'E360F557EBDF9CF2': { board: '0x01', name: 'F90M DIS (~100KB)', safeTft: false },
-  '91A9AA2F21E23BB6': { board: '0x01', name: 'NZMIX DIS (~100KB)', safeTft: false }
+  '91A9AA2F21E23BB6': { board: '0x01', name: 'NZMIX DIS (~100KB)', safeTft: false },
+  '03AF1FB082C38131': { board: '0x01', name: 'VZ MIX V3.2.7 DIS (~100KB)', safeTft: false },
+  '0478CD3AEAEAFFAC': { board: '0x01', name: 'MZ1 30 V2.0.4 DIS (RAW F43VCU)', safeTft: false }
 };
+
+/** M95C+ MK2 (2QDB) 专属原厂亲生救砖包校验规范（纯哈希/指纹元数据，不含二进制文件） */
+export const M95C_MK2_RESCUE_SPECS = {
+  tft: {
+    key: 'tft',
+    boardId: '0x23',
+    file: '0156_0156.bin',
+    size: 1791552,
+    fpHex: '579241B2529D000D',
+    sha: '65973F1858607D63F0A0F2E98580FCB1F835E1AFC5280C5BCFCAE788775ACFC1',
+    label: 'M95C+ MK2 左屏原厂 TFT v342 (0156)'
+  },
+  dis: {
+    key: 'dis',
+    boardId: '0x01',
+    file: '0B0C_0B0C.bin',
+    size: 423024,
+    fpHex: 'D7ABF04C4D326E0B',
+    sha: '0390042258DE28CECEE9AD745A913CEF436EB66C62EB7E7AFAD3F58F2830780B',
+    label: 'M95C+ MK2 右屏原厂 DIS (0B0C / RAW M195CVCU)'
+  }
+};
+
+/** 校验某份固件是否精确匹配 M95C+ MK2 (2QDB) 原厂救砖包 */
+export function matchM95cRescueSpec(shaHex, size, fpHex) {
+  const normSha = String(shaHex || '').toUpperCase();
+  const normFp = String(fpHex || '').toUpperCase();
+  for (const spec of Object.values(M95C_MK2_RESCUE_SPECS)) {
+    if (normSha === spec.sha && Number(size) === spec.size && (!normFp || normFp === spec.fpHex)) {
+      return spec;
+    }
+  }
+  return null;
+}
 
 export function inspectBinaryHeader(bytes) {
   if (!bytes || bytes.length < 8) {
