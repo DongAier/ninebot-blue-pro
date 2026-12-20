@@ -15,9 +15,12 @@ import sys
 import zlib
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
 
 import lzpi_codec as C
+import lvgl_font_gen as FG
+
+FONT_TTF = r"C:\Windows\Fonts\segoeuib.ttf"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BASE = 0x0C028000
@@ -218,6 +221,36 @@ def fit_image(path: str, size: tuple[int, int]) -> Image.Image:
     return im.crop((x, y, x + tw, y + th))
 
 
+def render_unified_digit(ch: str, w: int = 63, h: int = 50, ttf_path: str = FONT_TTF) -> Image.Image:
+    """用统一粗体无衬线字体 4 倍超采样渲染 63x50 ARGB8565 数字位图（顶部奶白 -> 底部小八蓝）。"""
+    scale = 4
+    sw, sh = w * scale, h * scale
+    mask = Image.new("L", (sw, sh), 0)
+    dr = ImageDraw.Draw(mask)
+    font = ImageFont.truetype(ttf_path, int(sh * 1.18))
+    # 用精确 bbox 居中并撑满高度
+    bbox = dr.textbbox((0, 0), ch, font=font)
+    tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
+    if th > sh - 6 * scale or tw > sw - 4 * scale:
+        s_fit = min((sh - 6 * scale) / max(1, th), (sw - 4 * scale) / max(1, tw))
+        font = ImageFont.truetype(ttf_path, max(10, int(sh * 1.18 * s_fit)))
+        bbox = dr.textbbox((0, 0), ch, font=font)
+        tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
+    tx = (sw - tw) // 2 - bbox[0]
+    ty = (sh - th) // 2 - bbox[1]
+    dr.text((tx, ty), ch, fill=255, font=font)
+    alpha = np.asarray(mask.resize((w, h), Image.LANCZOS), dtype=np.uint8)
+
+    # 垂直渐变：顶部纯白 -> 中部冰蓝 -> 底部小八蓝
+    t = np.linspace(0.0, 1.0, h, dtype=np.float32)[:, None]
+    r = np.clip(255.0 - 150.0 * (t ** 1.15), 0, 255).astype(np.uint8)
+    g = np.clip(255.0 - 92.0 * (t ** 1.15), 0, 255).astype(np.uint8)
+    b = np.clip(255.0 - 22.0 * (t ** 1.15), 0, 255).astype(np.uint8)
+    rgb = np.broadcast_to(np.stack([r, g, b], axis=-1), (h, w, 3)).copy()
+    rgba = np.concatenate([rgb, alpha[..., None]], axis=-1)
+    return Image.fromarray(rgba)
+
+
 def recolor_png_plte_light(png_bytes: bytes, target_rgb=(235, 246, 255)) -> bytes | None:
     """将调色板 PNG 中的有色像素统一提亮为指定浅色（如 POWER / REGEN），保留透明与极暗背景。"""
     pos = 8
@@ -285,7 +318,11 @@ def main():
             print(f"  [跳过] LZPI 0x{e.off:06X} 超出槽位")
     print(f"[1/4] LZPI 贴图完成: {lzpi_ok}/38")
 
-    # 2. 替换未压缩 RAW LVGL 位图（11 张 63x50 大小数字 + 3 张图标）
+    # 2. 替换未压缩 RAW LVGL 位图（10 张 63x50 统一字体数字 + % + 小数点 + 3 张图标）
+    digit_offs = {
+        0x175060: "0", 0x177558: "1", 0x179A50: "2", 0x17BF48: "3", 0x17E440: "4",
+        0x180938: "5", 0x182E30: "6", 0x185328: "7", 0x187820: "8", 0x189D18: "9",
+    }
     raw_targets = [
         (0x175060, 63, 50, True, True),
         (0x177558, 63, 50, True, True),
@@ -298,23 +335,25 @@ def main():
         (0x187820, 63, 50, True, True),
         (0x189D18, 63, 50, True, True),
         (0x18C210,  4,  3, True, True),  # 小数点 .
-        (0x18D494, 63, 50, True, True),
+        (0x18D494, 63, 50, True, True),  # %
         (0x190D2C, 64, 64, True, False),
         (0x0D839C, 81, 81, False, False),
         (0x1A4530, 90, 90, False, False),
     ]
     for foff, w, h, has_a, is_num in raw_targets:
         sz = w * h * (3 if has_a else 2)
-        im = rgb565_bytes_to_rgba(orig[foff:foff + sz], w, h, has_a)
-        if foff == 0x18C210:
-            # 4x3 小小数点直接纯白，保留 alpha
+        if foff in digit_offs and os.path.exists(FONT_TTF):
+            im2 = render_unified_digit(digit_offs[foff], w, h, FONT_TTF)
+        elif foff == 0x18C210:
+            im = rgb565_bytes_to_rgba(orig[foff:foff + sz], w, h, has_a)
             arr = np.asarray(im.convert("RGBA")).copy()
             arr[..., :3] = 255
             im2 = Image.fromarray(arr)
         else:
+            im = rgb565_bytes_to_rgba(orig[foff:foff + sz], w, h, has_a)
             im2 = recolor_rgba(im, brighten=is_num)
         d[foff:foff + sz] = rgba_to_rgb565_bytes(im2, has_a)
-    print(f"[2/4] 未压缩位图（含 POWER/RANGE 大小数字与纯白小数点）换色完成: {len(raw_targets)} 张")
+    print(f"[2/4] 未压缩位图（含 10 张统一字体抗锯齿数字 + 纯白小数点）完成: {len(raw_targets)} 张")
 
     # 2.5 恢复原厂状态图标配色（蓝牙/ABS/TCS/信号/GPS/STATUS/纯白小数点/纯白负号）
     keep_stock_offs = {0x15781C, 0x160258, 0x18FC68, 0x18FE60, 0x190038, 0x190300, 0x190BFC, 0x194240}
@@ -458,6 +497,26 @@ def main():
     print(f"[4/4] 已注入 NOS 实时显隐补丁 @0x{cave_off:06X} ({len(cave_bytes)} B) <- 0x016A14, 绑定 0x00882201")
 
     print(f"[4/4] 代码段颜色指令补丁完成: {code_ok} 处")
+
+    # 5. 在 0x162A00..0x16B940 空闲区注入统一 4bpp 平滑抗锯齿字体（彻底消除 71.80V 等锯齿）
+    if os.path.exists(FONT_TTF):
+        font_cave = 0x162A00
+        cave_end = 0x16B940
+        assert all(x == 0 for x in orig[font_cave:cave_end]), "字体空闲区 0x162A00..0x16B940 非全零"
+        blob18, va_f18 = FG.build_lvgl_font_4bpp(FONT_TTF, px_size=18, base_va=BASE + font_cave, line_height_override=20, base_line_override=4)
+        cur_off = font_cave + len(blob18)
+        blob24, va_f24 = FG.build_lvgl_font_4bpp(FONT_TTF, px_size=22, base_va=BASE + cur_off, line_height_override=24, base_line_override=5)
+        assert cur_off + len(blob24) <= cave_end, "字体数据超出空闲区"
+        d[font_cave:font_cave + len(blob18)] = blob18
+        d[cur_off:cur_off + len(blob24)] = blob24
+        # 校验原字体指针并替换
+        assert struct.unpack_from("<I", orig, 0x01831C)[0] == 0x0C19BCD4
+        assert struct.unpack_from("<I", orig, 0x01830C)[0] == 0x0C19BC64
+        assert struct.unpack_from("<I", orig, 0x018314)[0] == 0x0C19BC2C
+        struct.pack_into("<I", d, 0x01831C, va_f18)  # 电压 71.80V / BAT 85% / NOS READY
+        struct.pack_into("<I", d, 0x01830C, va_f24)  # 中号数字
+        struct.pack_into("<I", d, 0x018314, va_f24)  # 中大号数字
+        print(f"[5/5] 已注入统一 4bpp 抗锯齿字体 ({len(blob18)+len(blob24)} B): f18=0x{va_f18:08X}, f24=0x{va_f24:08X}")
 
     assert len(d) == len(orig)
     plain_path = os.path.join(out_dir, "hachiware.plain.bin")
