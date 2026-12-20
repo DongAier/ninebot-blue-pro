@@ -191,16 +191,29 @@ function refreshButtons() {
   if (btnM95cDis) btnM95cDis.disabled = !authed || busy || !m95cRescueIds.dis;
 }
 
+function switchRightTab(tabId) {
+  document.querySelectorAll('#rightTabNav .tab-btn').forEach((b) => {
+    b.classList.toggle('active', b.dataset.tab === tabId);
+  });
+  document.querySelectorAll('.col-right .tab-panel').forEach((p) => {
+    p.classList.toggle('active', p.id === tabId);
+  });
+}
+
 function initTabs() {
-  document.querySelectorAll('#mainTabNav .tab-btn').forEach((btn) => {
+  document.querySelectorAll('#rightTabNav .tab-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
-      document.querySelectorAll('#mainTabNav .tab-btn').forEach((b) => b.classList.remove('active'));
-      document.querySelectorAll('.tab-panel').forEach((p) => p.classList.remove('active'));
-      btn.classList.add('active');
-      const panel = $(btn.dataset.tab);
-      if (panel) panel.classList.add('active');
+      switchRightTab(btn.dataset.tab);
     });
   });
+  const btnJump = $('btnJumpVault');
+  if (btnJump) {
+    btnJump.addEventListener('click', () => {
+      switchRightTab('panel-vault');
+      const panel = $('panel-vault');
+      if (panel) panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  }
 }
 
 /* ---------------- 连接与认证 ---------------- */

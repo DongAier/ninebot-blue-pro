@@ -14,12 +14,13 @@
         <span class="brand-badge">Blue Pro</span>
         <div>
           <h1>Ninebot Blue Pro</h1>
-          <p class="subtitle">BFG 计量 · 原厂备份保险箱 · 左 TFT 安全面板 · 右 DIS 有救砖区</p>
+          <p class="subtitle">左栏安全刷 TFT · 右栏灯条 / DIS / 救砖</p>
         </div>
       </div>
       <div class="status-cluster">
         <span id="bleEnvBadge" class="badge">检测蓝牙…</span>
         <span id="connBadge" class="badge">未连接</span>
+        <button id="btnJumpVault" class="btn btn-sm" type="button">📦 备份/救砖</button>
         <button id="btnSelfTest" class="btn btn-sm" type="button">协议层自检</button>
       </div>
     </div>
@@ -56,356 +57,375 @@
       </div>
     </section>
 
-    <!-- 单任务 6 Tab 功能导航栏 -->
-    <nav class="tab-nav" id="mainTabNav">
-      <button type="button" class="tab-btn active" data-tab="panel-bfg">🔋 电池计量 BFG</button>
-      <button type="button" class="tab-btn tab-vault" data-tab="panel-vault">📦 备份保险箱</button>
-      <button type="button" class="tab-btn tab-safe" data-tab="panel-tft-safe">🟢 安全·左TFT</button>
-      <button type="button" class="tab-btn tab-warn" data-tab="panel-dis-danger">🟠 危险·右DIS</button>
-      <button type="button" class="tab-btn tab-danger" data-tab="panel-unknown">🔴 未知·隔离区</button>
-      <button type="button" class="tab-btn" data-tab="panel-tools">🛠️ 灯光/寄存器/日志</button>
-    </nav>
-
-    <!-- Tab 1：电池计量 BFG -->
-    <section id="panel-bfg" class="card tab-panel active">
-      <div class="card-head">
-        <h2>电池电压与电容量标定 (BFG 0x10 计量模块)</h2>
-        <span class="tag">安全可逆 · 含写后回读</span>
-      </div>
-
-      <div class="info-grid">
-        <div class="kv"><span>当前 Profile</span><strong id="bfgProfile">—</strong></div>
-        <div class="kv"><span>标称电压 / 容量</span><strong id="bfgVoltCap">—</strong></div>
-        <div class="kv"><span>电池 SOC / 寄存器容量</span><strong id="bfgSocCap">—</strong></div>
-        <div class="kv"><span>仪表 0x92 / 0x3D</span><strong id="bfgDisInfo">—</strong></div>
-      </div>
-
-      <div class="form-row">
-        <label>
-          <span>目标电压 (72V / 60V / 48V)</span>
-          <select id="selBfgVoltage">
-            <option value="0">72V (Code 0)</option>
-            <option value="1">60V (Code 1)</option>
-            <option value="2">48V (Code 2)</option>
-          </select>
-        </label>
-        <label>
-          <span>目标容量档位 (0x0 ~ 0xF)</span>
-          <select id="selBfgIndex"></select>
-        </label>
-      </div>
-
-      <div class="btn-row">
-        <button id="btnReadBfg" class="btn btn-primary btn-main requires-auth" type="button" disabled>读取当前 BFG 状态</button>
-        <button id="btnWriteBfg" class="btn btn-warn btn-main requires-auth" type="button" disabled>写入选中电压与容量 (含回读校验)</button>
-        <button id="btnExportBfg" class="btn" type="button">导出 JSON 备份</button>
-        <label class="btn file-btn">
-          从 JSON 恢复
-          <input type="file" id="fileImportBfg" accept=".json" hidden />
-        </label>
-      </div>
-    </section>
-
-    <!-- Tab 2：原厂备份与一键回滚保险箱 -->
-    <section id="panel-vault" class="card card-vault tab-panel">
-      <div class="card-head">
-        <h2>📦 原厂备份与一键回滚保险箱 (IndexedDB)</h2>
-        <span class="tag tag-vault">断网可用 · 按车归档</span>
-      </div>
-
-      <div class="vault-alert">
-        <strong>协议实情与备份方案：</strong>
-        <code>BFG (0x10)</code> 及部分仪表参数寄存器开放了只读指令，连车后可直接提取参数快照；而九号蓝牙 IAP 协议<strong>只支持单向写固件、不支持从车里读出完整 DIS/TFT Flash 二进制</strong>。因此本保险箱支持「① 一键存官方原厂包」与「② 上传自备原厂 `.bin` 绑定到本车 SN」，刷坏时可直接从本机保险箱调取刷回（地库无网络也能恢复）。
-      </div>
-
-      <!-- 专属：M95C+ MK2 (2QDB) 离线强校验救砖中心 -->
-      <div class="sub-box" id="m95cRescueCard" style="border:1px solid rgba(63,185,80,0.45);background:rgba(63,185,80,0.06);">
-        <h3>🛡️ M95C+ MK2 (<code>2QDB</code>) 专属救砖中心（离线强校验）</h3>
-        <p class="dim-text">一次性将本地原厂亲生包存入浏览器 IndexedDB 保险箱后，程序会自动校验 SHA-256、大小与前 8 字节指纹；只要蓝牙仍在、即使地库断网，也可按锁定板号一键救砖。<strong>不上传任何 `.bin` 至云端。</strong></p>
-
-        <div class="form-row">
-          <div class="meta-box" id="m95cTftSlotStatus">左屏 TFT (0x23) · <code>0156_0156.bin</code> (v342)：检测中…</div>
-          <div class="meta-box" id="m95cDisSlotStatus">右屏 DIS (0x01) · <code>0B0C_0B0C.bin</code> (RAW M195CVCU)：检测中…</div>
-        </div>
-
-        <div class="form-row" style="margin-top:8px;">
-          <label>
-            <span>导入左屏原厂救砖包 (0156_0156.bin)</span>
-            <input type="file" id="fileM95cTftRescue" accept=".bin" />
-          </label>
-          <label>
-            <span>导入右屏原厂救砖包 (0B0C_0B0C.bin)</span>
-            <input type="file" id="fileM95cDisRescue" accept=".bin" />
-          </label>
-        </div>
-
-        <div class="btn-row" style="margin-top:8px;">
-          <button id="btnRescueM95cTft" class="btn btn-safe btn-main" type="button" disabled>一键救砖 · 左屏 TFT 原厂 (0x23 · 单次确认)</button>
-          <button id="btnRescueM95cDis" class="btn btn-warn btn-main" type="button" disabled>一键救砖 · 右屏 DIS 原厂 (0x01 · 二次确认)</button>
-        </div>
-      </div>
-
-      <!-- A. 连车自动提取参数快照 -->
-      <div class="sub-box">
-        <h3>A. 整车原厂参数快照（连车直接提取）</h3>
-        <p class="dim-text">读取并永久保存当前车辆的 BFG Profile、SOC、容量及 DIS `0x1A / 0x3D / 0x92`、`TFT 0x23:0x1A` 只读信息。</p>
-        <div class="btn-row" style="margin-bottom:10px;">
-          <button id="btnExtractSnapshot" class="btn btn-primary btn-main requires-auth" type="button" disabled>提取并保存当前车辆参数快照</button>
-        </div>
-        <div id="snapshotList" class="vault-list">
-          <div class="dim-text">暂无已保存的车辆参数快照。</div>
-        </div>
-      </div>
-
-      <!-- B. 原厂固件 .bin 本地保险箱 -->
-      <div class="sub-box">
-        <h3>B. 原厂固件 `.bin` 保险箱（DIS 0x01 / TFT 0x23）</h3>
-
-        <div class="form-row">
-          <label>
-            <span>快捷存入官方已验证原厂包</span>
-            <select id="selVaultOfficial"></select>
-          </label>
-          <div style="display:flex;align-items:flex-end;">
-            <button id="btnSaveOfficialToVault" class="btn btn-safe" style="width:100%;" type="button">联网校验并存入保险箱</button>
+    <!-- 两栏工作区（桌面左右并排，手机上下两层） -->
+    <div class="dual-workspace">
+      <!-- 左栏：🟢 安全区 · 单独刷左屏 TFT (0x23) 常驻可见 -->
+      <div class="col-left">
+        <section id="panel-tft-safe" class="card card-safe">
+          <div class="card-head">
+            <h2>🟢 安全区：单独刷左 TFT (0x23)</h2>
+            <span class="tag tag-safe">无死车风险 · 单次确认</span>
           </div>
-        </div>
 
-        <div class="divider"></div>
+          <div class="safe-alert">
+            <strong>适用条件与安全边界：</strong>
+            面向 <strong>D / D3X 系列组合屏（<code>AB.07.22.00.0012</code>：M95C+ MK2 / M+ MK2 / MZ MIX 24 / F2Z / FZ / N3 / C+ / Q 等）左侧 2.4 寸半彩小屏</strong>。仅写入 <code>TFT (0x23)</code>，不影响右侧 <code>DIS (0x01)</code> 与整车自检，随时可用「原厂 v341 恢复包」还原。
+          </div>
 
-        <div class="form-row three-col">
-          <label>
-            <span>目标板卡</span>
-            <select id="selVaultBoard">
-              <option value="0x23">0x23 — 左 TFT 彩屏</option>
-              <option value="0x01">0x01 — 右 DIS 主仪表</option>
-            </select>
+          <div class="sub-box">
+            <h3>方式 A：本地刷入自定义主题 / 电压面板</h3>
+            <p class="dim-text">支持刷入本地 1.79MB 级 Z019 TFT 固件（如<strong>小八蓝白主题 / EVA02 / power_panel_v17</strong>）。系统强校验前 8 字节指纹必须为 <code>57 92 41 B2 52 9D 00 0D</code>，误选 4MB 大屏或 DIS 固件将直接拦截。</p>
+            <label class="full-label">
+              <span>选择本地 Z019 TFT 固件 (.bin)</span>
+              <input type="file" id="fileSafeTft" accept=".bin" />
+            </label>
+            <div id="safeTftMeta" class="meta-box">尚未选择本地左 TFT 固件。</div>
+            <div class="btn-row">
+              <button id="btnFlashSafeLocalTft" class="btn btn-primary btn-main" type="button" disabled>刷写左侧 TFT 固件（单次确认）</button>
+            </div>
+          </div>
+
+          <div class="sub-box">
+            <h3>方式 B：在线一键恢复原厂 TFT v341（含 SHA-256 校验）</h3>
+            <p class="dim-text">从上游 MIT 仓库在线拉取 <code>TFT_Z019CYX25E8C8297_v341_blueEncrypt.bin</code> (1,791,280 B)，校验通过后写入 <code>0x23</code>。</p>
+            <div class="btn-row">
+              <button id="btnFlashSafeStockTft" class="btn btn-safe btn-main requires-auth" type="button" disabled>下载校验并刷回原厂 TFT v341（单次确认）</button>
+            </div>
+          </div>
+
+          <div class="progress-wrap" id="safeTftProgressWrap" style="display:none;">
+            <div class="progress-bar"><div id="safeTftProgressFill" style="width:0%"></div></div>
+            <span id="safeTftProgressText">0%</span>
+          </div>
+        </section>
+      </div>
+
+      <!-- 右栏：💡 灯条控制（默认） + 🟠 右屏 DIS / 其它固件 / 高级调试 -->
+      <div class="col-right">
+        <nav class="tab-nav right-tab-nav" id="rightTabNav">
+          <button type="button" class="tab-btn active" data-tab="panel-rgb">💡 灯条控制</button>
+          <button type="button" class="tab-btn tab-warn" data-tab="panel-dis-danger">🟠 右屏 DIS</button>
+          <button type="button" class="tab-btn tab-danger" data-tab="panel-unknown">🔴 其它/隔离区</button>
+          <button type="button" class="tab-btn" data-tab="panel-bfg">🔋 电池 BFG</button>
+          <button type="button" class="tab-btn tab-vault" data-tab="panel-vault">📦 备份/救砖</button>
+          <button type="button" class="tab-btn" data-tab="panel-tools">🛠️ 寄存器/日志</button>
+        </nav>
+
+        <!-- 右栏默认页：把手 RGB 灯条控制（无风险） -->
+        <section id="panel-rgb" class="card tab-panel active">
+          <div class="card-head">
+            <h2>💡 把手 RGB 灯条控制</h2>
+            <span class="tag tag-safe">无风险 · 实时调节</span>
+          </div>
+
+          <div class="sub-box">
+            <h3>Handle 142 / 157（移植自 NinebotDebug-web）</h3>
+            <div class="rgb-row">
+              <input type="color" id="inRgbPicker" value="#00d2ff" />
+              <label class="inline-check"><input type="checkbox" id="chkRgbByte4" checked /><span>第4字节固定 255</span></label>
+              <label class="inline-check"><input type="checkbox" id="chkRgbNoResp" checked /><span>无应答写</span></label>
+            </div>
+            <div class="btn-row" style="margin-top:10px;">
+              <button id="btnSendRgb" class="btn btn-primary btn-main requires-auth" type="button" disabled>应用灯条颜色</button>
+              <button type="button" class="btn rgb-preset requires-auth" data-hex="ff0000" disabled>红</button>
+              <button type="button" class="btn rgb-preset requires-auth" data-hex="00ff00" disabled>绿</button>
+              <button type="button" class="btn rgb-preset requires-auth" data-hex="0088ff" disabled>蓝</button>
+              <button type="button" class="btn rgb-preset requires-auth" data-hex="000000" disabled>关灯</button>
+            </div>
+          </div>
+
+          <p class="dim-text" style="margin:6px 2px 0;">
+            需要刷写<strong>右屏 DIS (0x01)</strong> 或其它模块固件、调节 <strong>BFG 电池计量</strong>、或进入 <strong>备份/救砖中心</strong>，请点击上方胶囊标签切换。
+          </p>
+        </section>
+
+        <!-- 危险操作区 —— 右 DIS 主仪表 (0x01) -->
+        <section id="panel-dis-danger" class="card card-warn tab-panel">
+          <div class="card-head">
+            <h2>🟠 危险操作：右 DIS 主仪表 (0x01)</h2>
+            <span class="tag tag-warn">有原厂救砖包车型 · 单次确认</span>
+          </div>
+
+          <div class="warn-box">
+            <strong>高风险提示：</strong>
+            右侧 <code>DIS (0x01)</code> 参与整车控制器通信与上电自检，刷错会导致无法开机成砖！<strong>本区严格筛选并仅收录 5 款内置「原厂恢复/救砖包」的车型</strong>。不在列表中的车型禁止在此混刷。
+          </div>
+
+          <div id="disVaultHint" class="meta-box">保险箱状态检测中…</div>
+          <div id="disMatchBanner" class="meta-box">尚未连接车辆：可预先浏览 5 款支持救砖的车型固件；连车后将按 SN 前缀自动校验匹配度。</div>
+
+          <div class="form-row">
+            <label>
+              <span>选择有原厂救砖包的车型</span>
+              <select id="selDisModel"></select>
+            </label>
+            <label>
+              <span>选择该车型固件版本</span>
+              <select id="selDisAsset"></select>
+            </label>
+          </div>
+
+          <div id="disAssetMeta" class="meta-box">—</div>
+
+          <label class="confirm-check">
+            <input type="checkbox" id="chkDisRiskConfirm" />
+            <span>我已核对当前车辆型号与所选 DIS 方案一致，知晓该车型具备原厂救砖包但刷写过程仍不可断电。</span>
           </label>
-          <label>
-            <span>绑定备注 / 车架 SN</span>
-            <input type="text" id="inVaultLabel" placeholder="默认自动填当前连接车 SN" />
+
+          <div class="progress-wrap" id="disProgressWrap" style="display:none;">
+            <div class="progress-bar"><div id="disProgressFill" style="width:0%"></div></div>
+            <span id="disProgressText">0%</span>
+          </div>
+
+          <div class="btn-row">
+            <button id="btnFlashDis" class="btn btn-warn btn-main" type="button" disabled>下载校验并刷写 DIS（单次确认）</button>
+          </div>
+        </section>
+
+        <!-- 未知操作区 —— 独立隔离，强制二次确认 -->
+        <section id="panel-unknown" class="card card-danger tab-panel">
+          <div class="card-head">
+            <h2>🔴 未知操作：其它 / 隔离自选刷写区</h2>
+            <span class="tag tag-danger">无预设保护 · 强制两次确认</span>
+          </div>
+
+          <div class="danger-alert">
+            <strong>极高风险隔离警告：</strong>
+            本区用于<strong>灯条/其它模块固件、没有预设车型选项、或自行研究的未知固件</strong>。强行向 <code>DIS (0x01)</code> 刷入不匹配固件将导致车辆无法开机且可能无软件救砖手段！建议先在「📦 备份/救砖」上传好该车原厂包。<strong>本区强制要求执行两步独立确认后才允许写入。</strong>
+          </div>
+
+          <div id="unknownVaultHint" class="meta-box">保险箱状态检测中…</div>
+
+          <div class="form-row">
+            <label>
+              <span>目标板卡通道</span>
+              <select id="selUnknownBoard">
+                <option value="0x23">0x23 — TFT 彩屏通道</option>
+                <option value="0x01">0x01 — DIS 主仪表通道（极高危）</option>
+              </select>
+            </label>
+            <label>
+              <span>选择本地未知固件 (.bin)</span>
+              <input type="file" id="fileUnknownFw" accept=".bin" />
+            </label>
+          </div>
+
+          <div id="unknownMetaBox" class="meta-box">尚未选择本地未知固件文件。</div>
+
+          <label class="confirm-check">
+            <input type="checkbox" id="chkUnknownAck" />
+            <span>我确认承担一切未知固件刷写后果，且已知晓若 DIS 损坏需拆表上 ST-Link。</span>
           </label>
-          <label>
-            <span>上传原厂安装包 (.bin)</span>
-            <input type="file" id="fileVaultManual" accept=".bin" />
-          </label>
-        </div>
-        <div class="btn-row" style="margin-bottom:10px;">
-          <button id="btnSaveManualToVault" class="btn btn-primary btn-main" type="button" disabled>存入本机原厂固件保险箱</button>
-        </div>
 
-        <div class="progress-wrap" id="vaultProgressWrap" style="display:none;">
-          <div class="progress-bar"><div id="vaultProgressFill" style="width:0%"></div></div>
-          <span id="vaultProgressText">0%</span>
-        </div>
+          <div class="progress-wrap" id="unknownProgressWrap" style="display:none;">
+            <div class="progress-bar"><div id="unknownProgressFill" style="width:0%"></div></div>
+            <span id="unknownProgressText">0%</span>
+          </div>
 
-        <div id="firmwareVaultList" class="vault-list">
-          <div class="dim-text">保险箱内暂无原厂固件文件，建议刷机前先在此存入对应原厂包。</div>
-        </div>
+          <div class="btn-row">
+            <button id="btnUnknownStep1" class="btn btn-warn btn-main" type="button" disabled>第 1 次确认：核对并锁定本次刷写</button>
+            <button id="btnUnknownStep2" class="btn btn-danger btn-main" type="button" disabled>第 2 次确认：最终执行未知固件写入</button>
+          </div>
+        </section>
+
+        <!-- 电池计量 BFG -->
+        <section id="panel-bfg" class="card tab-panel">
+          <div class="card-head">
+            <h2>🔋 电池电压与电容量标定 (BFG 0x10 计量模块)</h2>
+            <span class="tag">安全可逆 · 含写后回读</span>
+          </div>
+
+          <div class="info-grid">
+            <div class="kv"><span>当前 Profile</span><strong id="bfgProfile">—</strong></div>
+            <div class="kv"><span>标称电压 / 容量</span><strong id="bfgVoltCap">—</strong></div>
+            <div class="kv"><span>电池 SOC / 寄存器容量</span><strong id="bfgSocCap">—</strong></div>
+            <div class="kv"><span>仪表 0x92 / 0x3D</span><strong id="bfgDisInfo">—</strong></div>
+          </div>
+
+          <div class="form-row">
+            <label>
+              <span>目标电压 (72V / 60V / 48V)</span>
+              <select id="selBfgVoltage">
+                <option value="0">72V (Code 0)</option>
+                <option value="1">60V (Code 1)</option>
+                <option value="2">48V (Code 2)</option>
+              </select>
+            </label>
+            <label>
+              <span>目标容量档位 (0x0 ~ 0xF)</span>
+              <select id="selBfgIndex"></select>
+            </label>
+          </div>
+
+          <div class="btn-row">
+            <button id="btnReadBfg" class="btn btn-primary btn-main requires-auth" type="button" disabled>读取当前 BFG 状态</button>
+            <button id="btnWriteBfg" class="btn btn-warn btn-main requires-auth" type="button" disabled>写入选中电压与容量 (含回读校验)</button>
+            <button id="btnExportBfg" class="btn" type="button">导出 JSON 备份</button>
+            <label class="btn file-btn">
+              从 JSON 恢复
+              <input type="file" id="fileImportBfg" accept=".json" hidden />
+            </label>
+          </div>
+        </section>
+
+        <!-- 原厂备份与一键回滚保险箱 -->
+        <section id="panel-vault" class="card card-vault tab-panel">
+          <div class="card-head">
+            <h2>📦 原厂备份与一键回滚保险箱 (IndexedDB)</h2>
+            <span class="tag tag-vault">断网可用 · 按车归档</span>
+          </div>
+
+          <div class="vault-alert">
+            <strong>协议实情与备份方案：</strong>
+            <code>BFG (0x10)</code> 及部分仪表参数寄存器开放了只读指令，连车后可直接提取参数快照；而九号蓝牙 IAP 协议<strong>只支持单向写固件、不支持从车里读出完整 DIS/TFT Flash 二进制</strong>。因此本保险箱支持「① 一键存官方原厂包」与「② 上传自备原厂 `.bin` 绑定到本车 SN」，刷坏时可直接从本机保险箱调取刷回（地库无网络也能恢复）。
+          </div>
+
+          <!-- 专属：M95C+ MK2 (2QDB) 离线强校验救砖中心 -->
+          <div class="sub-box" id="m95cRescueCard" style="border:1px solid rgba(63,185,80,0.45);background:rgba(63,185,80,0.06);">
+            <h3>🛡️ M95C+ MK2 (<code>2QDB</code>) 专属救砖中心（离线强校验）</h3>
+            <p class="dim-text">一次性将本地原厂亲生包存入浏览器 IndexedDB 保险箱后，程序会自动校验 SHA-256、大小与前 8 字节指纹；只要蓝牙仍在、即使地库断网，也可按锁定板号一键救砖。<strong>不上传任何 `.bin` 至云端。</strong></p>
+
+            <div class="form-row">
+              <div class="meta-box" id="m95cTftSlotStatus">左屏 TFT (0x23) · <code>0156_0156.bin</code> (v342)：检测中…</div>
+              <div class="meta-box" id="m95cDisSlotStatus">右屏 DIS (0x01) · <code>0B0C_0B0C.bin</code> (RAW M195CVCU)：检测中…</div>
+            </div>
+
+            <div class="form-row" style="margin-top:8px;">
+              <label>
+                <span>导入左屏原厂救砖包 (0156_0156.bin)</span>
+                <input type="file" id="fileM95cTftRescue" accept=".bin" />
+              </label>
+              <label>
+                <span>导入右屏原厂救砖包 (0B0C_0B0C.bin)</span>
+                <input type="file" id="fileM95cDisRescue" accept=".bin" />
+              </label>
+            </div>
+
+            <div class="btn-row" style="margin-top:8px;">
+              <button id="btnRescueM95cTft" class="btn btn-safe btn-main" type="button" disabled>一键救砖 · 左屏 TFT 原厂 (0x23 · 单次确认)</button>
+              <button id="btnRescueM95cDis" class="btn btn-warn btn-main" type="button" disabled>一键救砖 · 右屏 DIS 原厂 (0x01 · 二次确认)</button>
+            </div>
+          </div>
+
+          <!-- A. 连车自动提取参数快照 -->
+          <div class="sub-box">
+            <h3>A. 整车原厂参数快照（连车直接提取）</h3>
+            <p class="dim-text">读取并永久保存当前车辆的 BFG Profile、SOC、容量及 DIS `0x1A / 0x3D / 0x92`、`TFT 0x23:0x1A` 只读信息。</p>
+            <div class="btn-row" style="margin-bottom:10px;">
+              <button id="btnExtractSnapshot" class="btn btn-primary btn-main requires-auth" type="button" disabled>提取并保存当前车辆参数快照</button>
+            </div>
+            <div id="snapshotList" class="vault-list">
+              <div class="dim-text">暂无已保存的车辆参数快照。</div>
+            </div>
+          </div>
+
+          <!-- B. 原厂固件 .bin 本地保险箱 -->
+          <div class="sub-box">
+            <h3>B. 原厂固件 `.bin` 保险箱（DIS 0x01 / TFT 0x23）</h3>
+
+            <div class="form-row">
+              <label>
+                <span>快捷存入官方已验证原厂包</span>
+                <select id="selVaultOfficial"></select>
+              </label>
+              <div style="display:flex;align-items:flex-end;">
+                <button id="btnSaveOfficialToVault" class="btn btn-safe" style="width:100%;" type="button">联网校验并存入保险箱</button>
+              </div>
+            </div>
+
+            <div class="divider"></div>
+
+            <div class="form-row three-col">
+              <label>
+                <span>目标板卡</span>
+                <select id="selVaultBoard">
+                  <option value="0x23">0x23 — 左 TFT 彩屏</option>
+                  <option value="0x01">0x01 — 右 DIS 主仪表</option>
+                </select>
+              </label>
+              <label>
+                <span>绑定备注 / 车架 SN</span>
+                <input type="text" id="inVaultLabel" placeholder="默认自动填当前连接车 SN" />
+              </label>
+              <label>
+                <span>上传原厂安装包 (.bin)</span>
+                <input type="file" id="fileVaultManual" accept=".bin" />
+              </label>
+            </div>
+            <div class="btn-row" style="margin-bottom:10px;">
+              <button id="btnSaveManualToVault" class="btn btn-primary btn-main" type="button" disabled>存入本机原厂固件保险箱</button>
+            </div>
+
+            <div class="progress-wrap" id="vaultProgressWrap" style="display:none;">
+              <div class="progress-bar"><div id="vaultProgressFill" style="width:0%"></div></div>
+              <span id="vaultProgressText">0%</span>
+            </div>
+
+            <div id="firmwareVaultList" class="vault-list">
+              <div class="dim-text">保险箱内暂无原厂固件文件，建议刷机前先在此存入对应原厂包。</div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 寄存器调试 / 原始日志 -->
+        <section id="panel-tools" class="card tab-panel">
+          <div class="card-head">
+            <h2>🛠️ 寄存器调试台 &amp; 原始 BLE 日志</h2>
+            <span class="tag">日常辅助调试</span>
+          </div>
+
+          <div class="sub-box">
+            <h3>寄存器调试台 &amp; 手工 5A A5 发帧</h3>
+            <div class="form-row three-col">
+              <label>
+                <span>目标模块</span>
+                <select id="selRegModule">
+                  <option value="0x01">0x01 DIS 主仪表</option>
+                  <option value="0x10">0x10 电池计量 BFG</option>
+                  <option value="0x23">0x23 TFT 彩屏</option>
+                </select>
+              </label>
+              <label>
+                <span>地址 (Hex)</span>
+                <input type="text" id="inRegAddr" value="0x3D" />
+              </label>
+              <label>
+                <span>长度 (B)</span>
+                <input type="number" id="inRegLen" value="2" min="1" max="32" />
+              </label>
+            </div>
+            <div class="btn-row">
+              <button id="btnReadReg" class="btn btn-primary btn-main requires-auth" type="button" disabled>读取指定寄存器</button>
+              <button id="btnProbeCommon" class="btn btn-main requires-auth" type="button" disabled>一键批量只读摸底</button>
+            </div>
+            <div id="regResultBox" class="meta-box" style="margin-top:10px;">等待读取寄存器…</div>
+
+            <label class="full-label" style="margin-top:10px;">
+              <span>手工发送明文帧（自动通过当前 Encryption2 会话加密）</span>
+              <input type="text" id="inRawFrame" value="5A A5 01 3E 01 01 10 0E" />
+            </label>
+            <div class="btn-row">
+              <button id="btnSendRaw" class="btn btn-warn btn-main requires-auth" type="button" disabled>发送明文帧</button>
+            </div>
+          </div>
+
+          <div class="sub-box">
+            <div class="card-head" style="margin-bottom:8px;padding-bottom:6px;">
+              <h3 style="margin:0;">原始 BLE 收发日志</h3>
+              <label class="inline-check">
+                <input type="checkbox" id="chkCaptureRaw" checked />
+                <span>抓取原始 TX/RX</span>
+              </label>
+            </div>
+            <pre id="logView" class="log-view"></pre>
+            <div class="btn-row">
+              <button id="btnClearLog" class="btn btn-ghost" type="button">清空日志</button>
+              <button id="btnExportLog" class="btn btn-primary" type="button">导出日志 .txt</button>
+            </div>
+          </div>
+        </section>
       </div>
-    </section>
-
-    <!-- Tab 3：安全操作区 —— D/D3X 组合屏左 TFT (0x23) -->
-    <section id="panel-tft-safe" class="card card-safe tab-panel">
-      <div class="card-head">
-        <h2>🟢 安全操作：组合屏左 TFT (0x23) · 功率与电压面板</h2>
-        <span class="tag tag-safe">单次确认 · 不影响行驶</span>
-      </div>
-
-      <div class="safe-alert">
-        <strong>适用条件与安全边界：</strong>
-        本区面向 <strong>D / D3X 系列组合屏（<code>AB.07.22.00.0012</code>：M95C+ MK2 / M+ MK2 / MZ MIX 24 / F2Z / FZ / N3 / C+ / Q 等）左侧 2.4 寸半彩小屏</strong>。仅写入 <code>TFT (0x23)</code>，不影响右侧 <code>DIS (0x01)</code> 与整车自检，随时可用「原厂 v341 恢复包」还原。
-      </div>
-
-      <div class="sub-box">
-        <h3>方式 A：在线一键恢复原厂 TFT v341（含 SHA-256 校验）</h3>
-        <p class="dim-text">从上游 MIT 仓库在线拉取 <code>TFT_Z019CYX25E8C8297_v341_blueEncrypt.bin</code> (1,791,280 B)，校验通过后写入 <code>0x23</code>。</p>
-        <div class="btn-row">
-          <button id="btnFlashSafeStockTft" class="btn btn-safe btn-main requires-auth" type="button" disabled>下载校验并刷回原厂 TFT v341（单次确认）</button>
-        </div>
-      </div>
-
-      <div class="sub-box">
-        <h3>方式 B：本地刷入电压/电流/功率面板（如 power_panel_v17）</h3>
-        <p class="dim-text">选择本地 1.79MB 级 Z019 TFT 固件。系统强校验前 8 字节指纹必须为 <code>57 92 41 B2 52 9D 00 0D</code>，误选 4MB 全彩大屏或 DIS 固件将直接拦截。</p>
-        <label class="full-label">
-          <span>选择本地 Z019 TFT 固件 (.bin)</span>
-          <input type="file" id="fileSafeTft" accept=".bin" />
-        </label>
-        <div id="safeTftMeta" class="meta-box">尚未选择本地左 TFT 固件。</div>
-        <div class="btn-row">
-          <button id="btnFlashSafeLocalTft" class="btn btn-primary btn-main" type="button" disabled>刷写左侧 TFT 功率电压面板（单次确认）</button>
-        </div>
-      </div>
-
-      <div class="progress-wrap" id="safeTftProgressWrap" style="display:none;">
-        <div class="progress-bar"><div id="safeTftProgressFill" style="width:0%"></div></div>
-        <span id="safeTftProgressText">0%</span>
-      </div>
-    </section>
-
-    <!-- Tab 4：危险操作区 —— 右 DIS 主仪表 (0x01) -->
-    <section id="panel-dis-danger" class="card card-warn tab-panel">
-      <div class="card-head">
-        <h2>🟠 危险操作：右 DIS 主仪表 (0x01)</h2>
-        <span class="tag tag-warn">有原厂救砖包车型 · 单次确认</span>
-      </div>
-
-      <div class="warn-box">
-        <strong>高风险提示：</strong>
-        右侧 <code>DIS (0x01)</code> 参与整车控制器通信与上电自检，刷错会导致无法开机成砖！<strong>本区严格筛选并仅收录 5 款内置「原厂恢复/救砖包」的车型</strong>。不在列表中的车型禁止在此混刷。
-      </div>
-
-      <div id="disVaultHint" class="meta-box">保险箱状态检测中…</div>
-      <div id="disMatchBanner" class="meta-box">尚未连接车辆：可预先浏览 5 款支持救砖的车型固件；连车后将按 SN 前缀自动校验匹配度。</div>
-
-      <div class="form-row">
-        <label>
-          <span>选择有原厂救砖包的车型</span>
-          <select id="selDisModel"></select>
-        </label>
-        <label>
-          <span>选择该车型固件版本</span>
-          <select id="selDisAsset"></select>
-        </label>
-      </div>
-
-      <div id="disAssetMeta" class="meta-box">—</div>
-
-      <label class="confirm-check">
-        <input type="checkbox" id="chkDisRiskConfirm" />
-        <span>我已核对当前车辆型号与所选 DIS 方案一致，知晓该车型具备原厂救砖包但刷写过程仍不可断电。</span>
-      </label>
-
-      <div class="progress-wrap" id="disProgressWrap" style="display:none;">
-        <div class="progress-bar"><div id="disProgressFill" style="width:0%"></div></div>
-        <span id="disProgressText">0%</span>
-      </div>
-
-      <div class="btn-row">
-        <button id="btnFlashDis" class="btn btn-warn btn-main" type="button" disabled>下载校验并刷写 DIS（单次确认）</button>
-      </div>
-    </section>
-
-    <!-- Tab 5：未知操作区 —— 独立隔离，强制二次确认 -->
-    <section id="panel-unknown" class="card card-danger tab-panel">
-      <div class="card-head">
-        <h2>🔴 未知操作：独立隔离自选刷写区</h2>
-        <span class="tag tag-danger">无预设保护 · 强制两次确认</span>
-      </div>
-
-      <div class="danger-alert">
-        <strong>极高风险隔离警告：</strong>
-        本区用于<strong>没有预设车型选项、或自行研究的未知固件</strong>。强行向 <code>DIS (0x01)</code> 刷入不匹配固件将导致车辆无法开机且可能无软件救砖手段！建议先在「📦 备份保险箱」上传好该车原厂包。<strong>本区强制要求执行两步独立确认后才允许写入。</strong>
-      </div>
-
-      <div id="unknownVaultHint" class="meta-box">保险箱状态检测中…</div>
-
-      <div class="form-row">
-        <label>
-          <span>目标板卡通道</span>
-          <select id="selUnknownBoard">
-            <option value="0x23">0x23 — TFT 彩屏通道</option>
-            <option value="0x01">0x01 — DIS 主仪表通道（极高危）</option>
-          </select>
-        </label>
-        <label>
-          <span>选择本地未知固件 (.bin)</span>
-          <input type="file" id="fileUnknownFw" accept=".bin" />
-        </label>
-      </div>
-
-      <div id="unknownMetaBox" class="meta-box">尚未选择本地未知固件文件。</div>
-
-      <label class="confirm-check">
-        <input type="checkbox" id="chkUnknownAck" />
-        <span>我确认承担一切未知固件刷写后果，且已知晓若 DIS 损坏需拆表上 ST-Link。</span>
-      </label>
-
-      <div class="progress-wrap" id="unknownProgressWrap" style="display:none;">
-        <div class="progress-bar"><div id="unknownProgressFill" style="width:0%"></div></div>
-        <span id="unknownProgressText">0%</span>
-      </div>
-
-      <div class="btn-row">
-        <button id="btnUnknownStep1" class="btn btn-warn btn-main" type="button" disabled>第 1 次确认：核对并锁定本次刷写</button>
-        <button id="btnUnknownStep2" class="btn btn-danger btn-main" type="button" disabled>第 2 次确认：最终执行未知固件写入</button>
-      </div>
-    </section>
-
-    <!-- Tab 6：灯光 / 寄存器调试 / 原始日志 -->
-    <section id="panel-tools" class="card tab-panel">
-      <div class="card-head">
-        <h2>🛠️ 灯光控制 / 寄存器摸底 / 原始 BLE 日志</h2>
-        <span class="tag">日常辅助调试</span>
-      </div>
-
-      <div class="sub-box">
-        <h3>把手 RGB 灯条控制 (Handle 142 / 157，搬运自 NinebotDebug-web)</h3>
-        <div class="rgb-row">
-          <input type="color" id="inRgbPicker" value="#00d2ff" />
-          <label class="inline-check"><input type="checkbox" id="chkRgbByte4" checked /><span>第4字节固定 255</span></label>
-          <label class="inline-check"><input type="checkbox" id="chkRgbNoResp" checked /><span>无应答写</span></label>
-        </div>
-        <div class="btn-row" style="margin-top:8px;">
-          <button id="btnSendRgb" class="btn btn-primary btn-main requires-auth" type="button" disabled>应用灯条颜色</button>
-          <button type="button" class="btn rgb-preset requires-auth" data-hex="ff0000" disabled>红</button>
-          <button type="button" class="btn rgb-preset requires-auth" data-hex="00ff00" disabled>绿</button>
-          <button type="button" class="btn rgb-preset requires-auth" data-hex="0088ff" disabled>蓝</button>
-          <button type="button" class="btn rgb-preset requires-auth" data-hex="000000" disabled>关灯</button>
-        </div>
-      </div>
-
-      <div class="sub-box">
-        <h3>寄存器调试台 &amp; 手工 5A A5 发帧</h3>
-        <div class="form-row three-col">
-          <label>
-            <span>目标模块</span>
-            <select id="selRegModule">
-              <option value="0x01">0x01 DIS 主仪表</option>
-              <option value="0x10">0x10 电池计量 BFG</option>
-              <option value="0x23">0x23 TFT 彩屏</option>
-            </select>
-          </label>
-          <label>
-            <span>地址 (Hex)</span>
-            <input type="text" id="inRegAddr" value="0x3D" />
-          </label>
-          <label>
-            <span>长度 (B)</span>
-            <input type="number" id="inRegLen" value="2" min="1" max="32" />
-          </label>
-        </div>
-        <div class="btn-row">
-          <button id="btnReadReg" class="btn btn-primary btn-main requires-auth" type="button" disabled>读取指定寄存器</button>
-          <button id="btnProbeCommon" class="btn btn-main requires-auth" type="button" disabled>一键批量只读摸底</button>
-        </div>
-        <div id="regResultBox" class="meta-box" style="margin-top:10px;">等待读取寄存器…</div>
-
-        <label class="full-label" style="margin-top:10px;">
-          <span>手工发送明文帧（自动通过当前 Encryption2 会话加密）</span>
-          <input type="text" id="inRawFrame" value="5A A5 01 3E 01 01 10 0E" />
-        </label>
-        <div class="btn-row">
-          <button id="btnSendRaw" class="btn btn-warn btn-main requires-auth" type="button" disabled>发送明文帧</button>
-        </div>
-      </div>
-
-      <div class="sub-box">
-        <div class="card-head" style="margin-bottom:8px;padding-bottom:6px;">
-          <h3 style="margin:0;">原始 BLE 收发日志</h3>
-          <label class="inline-check">
-            <input type="checkbox" id="chkCaptureRaw" checked />
-            <span>抓取原始 TX/RX</span>
-          </label>
-        </div>
-        <pre id="logView" class="log-view"></pre>
-        <div class="btn-row">
-          <button id="btnClearLog" class="btn btn-ghost" type="button">清空日志</button>
-          <button id="btnExportLog" class="btn btn-primary" type="button">导出日志 .txt</button>
-        </div>
-      </div>
-    </section>
+    </div>
 
     <footer class="footer-note">
       <div><strong>Ninebot Blue Pro · 开源引用声明 (MIT License)：</strong>整合与移植自
