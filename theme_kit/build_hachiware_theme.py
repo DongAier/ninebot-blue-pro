@@ -8,6 +8,7 @@
   4. 自动用 NinebotTEA 封包生成可刷写的加密包 hachiware_v1.bin
 用法: python build_hachiware_theme.py <eva02.plain.bin> [输出目录]
 仅个人使用，输出固件不得公开上传。"""
+import hashlib
 import io
 import os
 import struct
@@ -519,21 +520,37 @@ def main():
         print(f"[5/5] 已注入统一 4bpp 抗锯齿字体 ({len(blob18)+len(blob24)} B): f18=0x{va_f18:08X}, f24=0x{va_f24:08X}")
 
     assert len(d) == len(orig)
+    # RAW4TFT 封包修复：
+    # 1) 明文有效长度为 hdr_size(0x400) + img_size(0x1B512C) = 1,791,276 B（剔除旧尾校验 4B）
+    # 2) 重算 0x1C..0x2C 的 16 字节载荷 MD5
+    hdr_size = struct.unpack_from("<I", d, 0x18)[0]
+    img_size = struct.unpack_from("<I", d, 0x0C)[0]
+    plain_len = hdr_size + img_size
+    assert plain_len == len(orig) - 4, f"异常明文长度: {plain_len} vs {len(orig)}"
+    md5_digest = hashlib.md5(d[hdr_size:plain_len]).digest()
+    d[0x1C:0x2C] = md5_digest
+    plain_payload = bytes(d[:plain_len])
+    print(f"[封包] 已重算 RAW4TFT 载荷 MD5: {md5_digest.hex()} (载荷={img_size} B, 明文={plain_len} B)")
+
     plain_path = os.path.join(out_dir, "hachiware.plain.bin")
     with open(plain_path, "wb") as f:
-        f.write(d)
+        f.write(plain_payload)
 
-    # 加密封包
+    # 加密封包：严格产出 1,791,280 B，与原厂/EVA02 字节数完全一致
     sys.path.insert(0, os.path.join(HERE, "..", "NinebotTEA"))
     from ninebottea import NinebotTEA
     tea = NinebotTEA()
-    enc = tea.encrypt(bytes(d))
-    dec_chk = tea.decrypt(enc)
-    assert dec_chk[:len(d)] == bytes(d), "NinebotTEA 加解密回环校验失败"
-    enc_path = os.path.join(out_dir, "hachiware_v1.bin")
-    with open(enc_path, "wb") as f:
+    enc = tea.encrypt(plain_payload)
+    assert len(enc) == 1791280, f"密文长度异常: {len(enc)} != 1791280"
+    assert enc[:8] == bytes.fromhex("579241b2529d000d"), f"密文头指纹异常: {enc[:8].hex()}"
+    assert tea.decrypt(enc) == plain_payload, "NinebotTEA 加解密回环校验失败"
+    enc_v2_path = os.path.join(out_dir, "hachiware_v2.bin")
+    enc_v1_path = os.path.join(out_dir, "hachiware_v1.bin")
+    with open(enc_v2_path, "wb") as f:
         f.write(enc)
-    print(f"输出完成:\n  明文: {plain_path} ({len(d)} B)\n  加密: {enc_path} ({len(enc)} B)")
+    with open(enc_v1_path, "wb") as f:
+        f.write(enc)
+    print(f"输出完成:\n  明文: {plain_path} ({len(plain_payload)} B)\n  加密: {enc_v2_path} ({len(enc)} B)")
 
 
 if __name__ == "__main__":
